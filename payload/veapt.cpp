@@ -511,7 +511,7 @@ static const uint32_t COL_BG = RGBA(10, 12, 20, 238), COL_ACC = RGBA(0, 229, 255
                       COL_TXT = RGBA(225, 232, 245), COL_DIM = RGBA(130, 140, 165), COL_BAD = RGBA(255, 80, 80), COL_ROW = RGBA(24, 28, 44, 255), COL_HOT = RGBA(0, 90, 120, 255);
 
 enum Kind { K_TOGGLE, K_BUTTON, K_CYCLE };
-enum Act { A_STOP, A_HEAL, A_HELI, A_CAR, A_HELI_HOME, A_CAR_HOME, A_MAG, A_RECENTER, A_PANIC, A_CLOSE, A_SPAWNGUN, A_CLONE };
+enum Act { A_STOP, A_HEAL, A_HELI, A_CAR, A_HELI_HOME, A_CAR_HOME, A_MAG, A_RECENTER, A_PANIC, A_CLOSE, A_SPAWNGUN, A_CLONE, A_SPAWN10, A_SPAWN100, A_RIGGUN };
 enum Cyc { Y_MENUMODE, Y_SPAGE, Y_PULLBTN, Y_PULLSPD, Y_SPEEDM, Y_AIMSTR, Y_AIMCONE, Y_POKE, Y_GUNTYPE, Y_MASTERVOL, Y_MUSICVOL, Y_VOICEVOL, Y_DRONESPD, Y_VEHSPD, Y_RIGSCALE, Y_VOICEPITCH };
 static int g_gunType = 0; static int g_gunCount = 0;
 static char g_gunNames[20][32] = {}; // cached gun names from Armory
@@ -535,7 +535,7 @@ static std::vector<Tab> g_tabs = {
     {"COMBAT", {{"God mode", "Can't take damage", K_TOGGLE, M_GOD}, {"Inf ammo", "Never run out", K_TOGGLE, M_AMMO}, {"Rapid fire", "No fire delay", K_TOGGLE, M_RAPID}, {"Inf rockets", "1-hand rapid RPG", K_TOGGLE, M_ROCKETS}, {"No recoil", "Zero kickback", K_TOGGLE, M_NORECOIL}, {"Hit marker", "Aim dot on guns", K_TOGGLE, M_HITMARKER}, {"Kill anyone", "Lobby + team kills", K_TOGGLE, M_LOBBYKILL}, {"Heal", "Full HP now", K_BUTTON, A_HEAL}}},
     {"MOVE", {{"Speed", "Move faster", K_TOGGLE, M_SPEED}, {"Move speed", "How fast", K_CYCLE, Y_SPEEDM}, {"Jump+", "Higher jumps", K_TOGGLE, M_JUMP}, {"Long arms", "Longer reach", K_TOGGLE, M_ARMS}, {"Fly", "Point and fly", K_TOGGLE, M_PULL}, {"Fly button", "Trigger/Grip", K_CYCLE, Y_PULLBTN}, {"Fly speed", "How fast", K_CYCLE, Y_PULLSPD}, {"Noclip", "Through walls", K_TOGGLE, M_NOCLIP}, {"Platforms", "Air platforms", K_TOGGLE, M_PLAT}}},
     {"DRONE", {{"No cooldown", "Instant reuse", K_TOGGLE, M_CAM}, {"Clean cam", "No grain/HUD", K_TOGGLE, M_DRONECLEAN}, {"Invincible", "Can't crash", K_TOGGLE, M_DRONEGOD}, {"Drone speed", "How fast", K_CYCLE, Y_DRONESPD}}},
-    {"SPAWN", {{"Spawn gun", "Drop gun here", K_BUTTON, A_SPAWNGUN}, {"Gun type", "Which gun", K_CYCLE, Y_GUNTYPE}, {"Spawn mag", "Drop ammo", K_BUTTON, A_MAG}, {"No despawn", "Guns stay forever", K_TOGGLE, M_NODESPAWN}, {"Helicopter", "Spawn heli", K_BUTTON, A_HELI}, {"Jeep", "Spawn jeep", K_BUTTON, A_CAR}, {"Veh speed", "Car/heli speed", K_CYCLE, Y_VEHSPD}}},
+    {"SPAWN", {{"Spawn gun", "Drop gun here", K_BUTTON, A_SPAWNGUN}, {"Rig gun", "Gun on your hand", K_BUTTON, A_RIGGUN}, {"Spawn x10", "10 guns", K_BUTTON, A_SPAWN10}, {"Spawn x100", "100 guns", K_BUTTON, A_SPAWN100}, {"Gun type", "Which gun", K_CYCLE, Y_GUNTYPE}, {"Spawn mag", "Drop ammo", K_BUTTON, A_MAG}, {"No despawn", "Guns stay forever", K_TOGGLE, M_NODESPAWN}, {"Helicopter", "Spawn heli", K_BUTTON, A_HELI}, {"Jeep", "Spawn jeep", K_BUTTON, A_CAR}, {"Veh speed", "Car/heli speed", K_CYCLE, Y_VEHSPD}}},
     {"ESP", {{"Player ESP", "See through walls", K_TOGGLE, M_ESP}, {"Aim assist", "Auto-aim", K_TOGGLE, M_AIM}, {"Strength", "How strong", K_CYCLE, Y_AIMSTR}, {"Cone", "How wide", K_CYCLE, Y_AIMCONE}}},
     {"FUN", {{"Giant mode", "Scale yourself", K_TOGGLE, M_GIANT}, {"Rig scale", "How big", K_CYCLE, Y_RIGSCALE}, {"Gravity gun", "Pull objects", K_TOGGLE, M_GRAVGUN}, {"Spawn clone", "Copy of your rig", K_BUTTON, A_CLONE}, {"Voice pitch", "Change voice", K_CYCLE, Y_VOICEPITCH}}},
     {"SOUNDS", {}},
@@ -696,7 +696,7 @@ static void placePanel() {
 static bool g_wristPlacedOnce = false; static int g_wristFails = 0;
 static void followWrist() {
   Obj lh = handT(1); Obj rig = localRig(); Obj head = (rig && o_rig_head >= 0) ? *at<Obj>(rig, o_rig_head) : nullptr;
-  if (!lh) { if (++g_wristFails == 30) vlog("wrist mode: no hand"); if (!g_wristPlacedOnce) placePanel(); return; }
+  if (!lh) { g_wristFails++; if (g_wristFails == 30) vlog("wrist mode: no hand"); if (g_wristPlacedOnce) return; placePanel(); return; }
   V3 H = posOf(lh);
   V3 E = (head && alive(head)) ? posOf(head) : (H + V3{0, 0.5f, 0});
   // position: above left hand, offset toward head slightly
@@ -725,16 +725,25 @@ static void closeMenu() { if (g_panel.go) goActive(g_panel.go, false); g_open = 
 // ------------------------------------------------------------------ actions (spawners etc.)
 static void actHeal() { Obj w = staticObj(K_WarNet, "<Instance>k__BackingField"); if (!w) return; *at<float>(w, o_wn_health) = *at<float>(w, o_wn_max); }
 static void actVehicle(const char* cls, bool home) {
-  Obj vs = staticObj(K_Vehicles, "<Instance>k__BackingField"); if (!vs) { g_desc = "No vehicles in this map"; return; }
-  Obj arr = *at<Obj>(vs, o_veh_all); Obj cm = camMain(); if (!cm) return; Obj ct = trOf(cm); V3 c = posOf(ct); V3 f = fwdOf(ct); f.y = 0; f = norm(f);
+  Obj vs = staticObj(K_Vehicles, "<Instance>k__BackingField");
+  if (!vs) { g_desc = "No vehicles in this map"; vlog("actVehicle: no Vehicles instance"); return; }
+  Obj arr = *at<Obj>(vs, o_veh_all);
+  if (!arr) { g_desc = "No vehicle array"; vlog("actVehicle: all array null"); return; }
+  Obj cm = camMain(); if (!cm) return; Obj ct = trOf(cm); V3 c = posOf(ct); V3 f = fwdOf(ct); f.y = 0; f = norm(f);
   float floorY = g_vehFloor ? unboxed<float>(call(g_vehFloor, nullptr, nullptr)) : c.y - 1.6f;
-  for (int i = 0; arr && i < alen(arr); i++) {
-    Obj v = ((Obj*)aptr(arr))[i]; if (!v || strcmp(class_get_name(object_get_class(v)), cls)) continue;
-    if (*at<bool>(v, o_v_dead) && g_vehReset) call(g_vehReset, v, nullptr);
+  vlog("actVehicle: looking for %s in %d vehicles", cls, alen(arr));
+  for (int i = 0; i < alen(arr); i++) {
+    Obj v = ((Obj*)aptr(arr))[i]; if (!v) continue;
+    const char* cn = class_get_name(object_get_class(v));
+    vlog("  veh[%d] class=%s dead=%d", i, cn, (int)*at<bool>(v, o_v_dead));
+    if (strcmp(cn, cls)) continue;
     if (home) { if (g_vehReset) call(g_vehReset, v, nullptr); g_desc = std::string(cls) + " sent home"; return; }
     *at<bool>(v, o_v_dead) = false; *at<float>(v, o_v_health) = *at<float>(v, o_v_max);
     Obj tr = trOf(v); float dist = !strcmp(cls, "Chopper") ? 7.f : 5.f; V3 p = c + f * dist; p.y = floorY + (!strcmp(cls, "Chopper") ? 1.2f : 0.6f);
-    setPos(tr, p); setRot(tr, qyaw(atan2f(f.x, f.z) + 3.14159f)); g_desc = std::string(cls) + " brought to you";
+    setPos(tr, p); setRot(tr, qyaw(atan2f(f.x, f.z) + 3.14159f));
+    static Meth s_rbSet = nullptr; if (!s_rbSet) s_rbSet = methodSig(klass("UnityEngine", "Rigidbody"), "set_velocity", {"UnityEngine.Vector3"});
+    if (s_rbSet && m_goGetComp) { Obj go = call(methodSig(K_Comp, "get_gameObject", {}), v, nullptr); if (go) { void* ga[1]={typeObj(klass("UnityEngine","Rigidbody"))}; Obj rb = call(m_goGetComp, go, ga); if (rb) { V3 z{0,0,0}; void* a[1]={&z}; call(s_rbSet, rb, a); } } }
+    g_desc = std::string(cls) + " brought to you";
     vlog("spawn %s at %.2f %.2f %.2f", cls, p.x, p.y, p.z); return;
   }
   g_desc = std::string(cls) + " not found in this map";
@@ -771,6 +780,42 @@ static void doAction(int a) {
     case A_RECENTER: g_wristPlacedOnce = false; if (C.menuMode == 0) followWrist(); else placePanel(); break; case A_CLOSE: closeMenu(); break;
     case A_PANIC: for (int i = 0; i < M_COUNT; i++) if (i != M_FINGER) *MODS[i].on = false; applyAll(); g_desc = "All mods off"; break;
     case A_SPAWNGUN: actSpawnGun(); break;
+    case A_SPAWN10: case A_SPAWN100: {
+      if (!C.noDespawn) { C.noDespawn = true; *MODS[M_NODESPAWN].on = true; applyAll(); saveCfg(); }
+      Obj ar = staticObj(K_Armory, "<Instance>k__BackingField");
+      if (!ar || !g_makePersonal) { g_desc = "No armory"; break; }
+      Obj cm = camMain(); if (!cm) break; Obj ct = trOf(cm); V3 p = posOf(ct); V3 f = fwdOf(ct);
+      int count = (a == A_SPAWN10) ? 10 : 100;
+      for (int i = 0; i < count; i++) {
+        float ang = (float)i / count * 6.2832f; float r = 0.5f + (i * 0.05f);
+        V3 sp = p + f * 1.f + V3{cosf(ang) * r, -0.2f + (i % 5) * 0.15f, sinf(ang) * r};
+        Q4 q = {0, 0, 0, 1}; void* args[3] = {&g_gunType, &sp, &q}; call(g_makePersonal, ar, args);
+      }
+      char buf[32]; snprintf(buf, sizeof buf, "%d guns spawned", count); g_desc = buf;
+    } break;
+    case A_RIGGUN: {
+      if (!C.noDespawn) { C.noDespawn = true; *MODS[M_NODESPAWN].on = true; applyAll(); saveCfg(); }
+      Obj ar = staticObj(K_Armory, "<Instance>k__BackingField");
+      if (!ar || !g_makePersonal) { g_desc = "No armory"; break; }
+      Obj rh = handT(0); if (!rh) { g_desc = "No right hand"; break; }
+      V3 hp = posOf(rh); Q4 hq = rotOf(rh);
+      void* args[3] = {&g_gunType, &hp, &hq}; call(g_makePersonal, ar, args);
+      Obj guns = findAll(K_Gun); if (guns) {
+        float bestD = 999; Obj bestG = nullptr;
+        for (int i = 0; i < alen(guns); i++) {
+          Obj g = ((Obj*)aptr(guns))[i]; if (!g) continue;
+          V3 gp = posOf(trOf(g)); float d = len(gp - hp);
+          if (d < bestD) { bestD = d; bestG = g; }
+        }
+        if (bestG) {
+          Obj gt = trOf(bestG);
+          static Meth s_setParent = nullptr; if (!s_setParent) s_setParent = methodSig(klass("UnityEngine", "Transform"), "SetParent", {"UnityEngine.Transform", "System.Boolean"});
+          if (s_setParent) { bool worldStays = false; void* pa[2] = {rh, &worldStays}; call(s_setParent, gt, pa); }
+          setPos(gt, V3{0, 0, 0.1f}); setRot(gt, Q4{0, 0, 0, 1});
+          g_desc = "Gun attached to hand";
+        }
+      }
+    } break;
     case A_CLONE: {
       Obj r = localRig(); if (!r) { g_desc = "No rig to clone"; break; }
       Obj rgo = call(methodSig(klass("UnityEngine", "Component"), "get_gameObject", {}), r, nullptr);
