@@ -117,10 +117,29 @@ final class Injector {
     String[] l = Updater.latest(); if (!Updater.newer(l[0], cur)) { log.say("up to date (latest release is " + l[0] + ")"); return false; }
     log.say("update available: " + l[0]); if (!install) { log.say("press Update to install it"); return true; }
     File f = new File(ctx.getFilesDir(), "update.apk"); log.say("downloading " + l[0] + "..."); Updater.download(l[1], f); log.say("downloaded " + f.length() / 1024 + " KB");
-    if (!checkRoot()) { log.say("Root is needed to install the update silently. Nothing was changed."); return true; }
-    run("cp " + f.getPath() + " " + TMP + "/veapt_update.apk && chmod 644 " + TMP + "/veapt_update.apk");
-    log.say("installing - VEAPT will close. Open it again to use " + l[0] + ".");
-    run("(sleep 1; pm install -r -d " + TMP + "/veapt_update.apk; rm -f " + TMP + "/veapt_update.apk) >/dev/null 2>&1 &"); return true;
+    if (checkRoot()) {
+      run("cp " + f.getPath() + " " + TMP + "/veapt_update.apk && chmod 644 " + TMP + "/veapt_update.apk");
+      log.say("installing - VEAPT will close. Open it again to use " + l[0] + ".");
+      run("(sleep 1; pm install -r -d " + TMP + "/veapt_update.apk; rm -f " + TMP + "/veapt_update.apk) >/dev/null 2>&1 &");
+    } else {
+      log.say("installing " + l[0] + " via package installer...");
+      try {
+        android.content.pm.PackageInstaller pi = ctx.getPackageManager().getPackageInstaller();
+        android.content.pm.PackageInstaller.SessionParams p = new android.content.pm.PackageInstaller.SessionParams(android.content.pm.PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+        p.setSize(f.length());
+        int sid = pi.createSession(p);
+        android.content.pm.PackageInstaller.Session s = pi.openSession(sid);
+        try (InputStream in = new FileInputStream(f); OutputStream out = s.openWrite("veapt", 0, f.length())) {
+          byte[] buf = new byte[65536]; int r; while ((r = in.read(buf)) > 0) out.write(buf, 0, r);
+        }
+        android.content.Intent cb = new android.content.Intent(ctx, ctx.getClass());
+        cb.setAction("com.veapt.loader.INSTALL");
+        android.app.PendingIntent pi2 = android.app.PendingIntent.getActivity(ctx, 0, cb, android.app.PendingIntent.FLAG_MUTABLE);
+        s.commit(pi2.getIntentSender());
+        log.say("approve the install prompt to finish updating");
+      } catch (Exception e) { log.say("install failed: " + e.getMessage()); }
+    }
+    return true;
   }
   private String netCheck() {
     String air = "unknown"; try { air = android.provider.Settings.Global.getInt(ctx.getContentResolver(), android.provider.Settings.Global.AIRPLANE_MODE_ON, 0) == 1 ? "ON" : "off"; } catch (Exception ignored) {}

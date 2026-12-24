@@ -559,7 +559,7 @@ static void cycle(int id) {
   applyAll();
 }
 // layout
-static const int TAB_X = 16, TAB_W = 164, TAB_Y = 92, TAB_H = 40, TAB_G = 5, ROW_X = 200, ROW_W = 584, ROW_Y = 92, ROW_H = 64, ROW_G = 9;
+static const int TAB_X = 16, TAB_W = 164, TAB_Y = 80, TAB_H = 36, TAB_G = 4, ROW_X = 200, ROW_W = 584, ROW_Y = 80, ROW_H = 52, ROW_G = 6;
 static std::vector<int> currentOn() { std::vector<int> v; for (int i = 0; i < M_COUNT; i++) if (*MODS[i].on) v.push_back(i); return v; }
 
 // ---- cool-UI helpers ----
@@ -639,9 +639,9 @@ static void drawMenuBase(Surf& s) {
       rrect(s, x, y, 284, 62, 14, hv ? C_CARDH : C_CARD); rrect(s, x, y + 10, 5, 42, 2, MODS[on[k]].failed ? COL_BAD : C_GRN);
       text(s, x + 18, y + 8, MODS[on[k]].name, 1.4f, COL_TXT); text(s, x + 18, y + 36, MODS[on[k]].failed ? "FAILED - not active" : "ON  -  poke to turn off", 1.0f, MODS[on[k]].failed ? COL_BAD : C_GRN); }
   } else {
-    for (int i = 0; i < (int)tb.items.size() && i < 5; i++) {
+    for (int i = 0; i < (int)tb.items.size() && i < 7; i++) {
       Item& it = tb.items[i]; int y = ROW_Y + i * (ROW_H + ROW_G); bool hv = g_hover == i; if (hv) glow(s, ROW_X, y, ROW_W, ROW_H, 14, C_PUR, 3); rrect(s, ROW_X, y, ROW_W, ROW_H, 14, hv ? C_CARDH : C_CARD);
-      text(s, ROW_X + 20, y + 9, it.label, 1.5f, COL_TXT); { std::string d = it.desc; if (d.size() > 40) d.resize(40); text(s, ROW_X + 20, y + 38, d.c_str(), 0.95f, C_DIM); }
+      text(s, ROW_X + 20, y + 6, it.label, 1.3f, COL_TXT); { std::string d = it.desc; if (d.size() > 40) d.resize(40); text(s, ROW_X + 20, y + 30, d.c_str(), 0.9f, C_DIM); }
       int rx = ROW_X + ROW_W - 100;
       if (it.kind == K_TOGGLE) { bool onv = *MODS[it.id].on; if (MODS[it.id].failed) { rrect(s, rx - 20, y + 14, 116, 36, 18, RGBA(120, 30, 30)); text(s, rx - 4, y + 21, "FAILED", 1.2f, COL_TXT); } else switchW(s, rx, y + 14, onv); }
       else if (it.kind == K_CYCLE) { char b[32] = ""; const char* r = cycText(it.id, b, sizeof b); int tw2 = textW(r, 1.3f); rrect(s, ROW_X + ROW_W - tw2 - 70, y + 13, tw2 + 52, 38, 19, RGBA(70, 40, 130)); text(s, ROW_X + ROW_W - tw2 - 70 + 8, y + 20, "<", 1.3f, C_GRN); text(s, ROW_X + ROW_W - tw2 - 70 + 26, y + 20, r, 1.3f, COL_TXT); text(s, ROW_X + ROW_W - 34, y + 20, ">", 1.3f, C_GRN); }
@@ -679,7 +679,7 @@ static void followWrist() {
   V3 E = (head && alive(head)) ? posOf(head) : (H + V3{0, 0.5f, 0});
   // position: above left hand, offset toward head slightly
   V3 up = qrot(rotOf(lh), V3{0, 1, 0});
-  V3 target = H + up * 0.14f; // raised higher above wrist so bottom isn't blocked by arm
+  V3 target = H + up * 0.22f;
   float k = g_wristPlacedOnce ? 0.30f : 1.f;
   g_pc = g_pc + (target - g_pc) * k;
   // orientation: face toward head, but tilt panel to be readable (like looking at a watch)
@@ -756,7 +756,7 @@ static int hitTest(float px, float py) {  // returns hover id: <100 item, 700+ m
   for (int i = 0; i < (int)g_tabs.size(); i++) { int y = TAB_Y + i * (TAB_H + TAB_G); if (px >= TAB_X && px <= TAB_X + TAB_W && py >= y && py <= y + TAB_H) return 800 + i; }
   Tab& tb = g_tabs[g_tab];
   if (!strcmp(tb.name, "ON")) { auto on = currentOn(); for (int k = 0; k < (int)on.size() && k < 8; k++) { int col = k / 4, row = k % 4; int x = ROW_X + col * 296, y = ROW_Y + 44 + row * 70; if (px >= x && px <= x + 284 && py >= y && py <= y + 60) return 700 + on[k]; } return -1; }
-  for (int i = 0; i < (int)tb.items.size() && i < 5; i++) { int y = ROW_Y + i * (ROW_H + ROW_G); if (px >= ROW_X && px <= ROW_X + ROW_W && py >= y && py <= y + ROW_H) return i; }
+  for (int i = 0; i < (int)tb.items.size() && i < 7; i++) { int y = ROW_Y + i * (ROW_H + ROW_G); if (px >= ROW_X && px <= ROW_X + ROW_W && py >= y && py <= y + ROW_H) return i; }
   return -1;
 }
 static void clickId(int id) {
@@ -773,10 +773,10 @@ static void buildRingTex(Quad& q, uint32_t col) { Surf s; s.init(q.w, q.h); disc
 static void updatePoke(Obj camT) {
   bool anyTip[2] = {false, false}; int newHover = -1;
   for (int h = 0; h < 2; h++) {  // h: 0 right, 1 left
-    bool allowed = C.menuMode == 0 ? (h == 0) : (C.pokeHand == 2 || C.pokeHand == h); V3 tip; bool have = allowed && fingerTip(h == 1, tip);
+    bool allowed = (C.pokeHand == 2 || C.pokeHand == h); V3 tip; bool have = allowed && fingerTip(h == 1, tip);
     if (!have) { if (g_ringQ[h].go) { goActive(g_ringQ[h].go, false); goActive(g_ringHotQ[h].go, false); } g_tipDown[h] = false; continue; }
     V3 rel = tip - g_pc; float depth = dot(rel, g_pn), lx = dot(rel, g_pr), ly = dot(rel, g_pu); static bool seen[2] = {false, false}; if (!seen[h]) { seen[h] = true; vlog("finger tip tracked (hand %d) at (%.2f,%.2f,%.2f) depth=%.3f lx=%.3f ly=%.3f", h, tip.x, tip.y, tip.z, depth, lx, ly); } float px = (lx / g_pw + .5f) * SW, py = (.5f - ly / g_ph) * SH;
-    bool near = fabsf(depth) < 0.09f && px >= 0 && px < SW && py >= 0 && py < SH; bool down = near && fabsf(depth) < 0.025f;
+    bool near = fabsf(depth) < 0.12f && px >= 0 && px < SW && py >= 0 && py < SH; bool down = near && fabsf(depth) < 0.04f;
     int hv = near ? hitTest(px, py) : -1; if (hv >= 0) newHover = hv;
     if (down && !g_tipDown[h] && hv != -999 && nowSec() > g_nextClick) { clickId(hv); g_nextClick = nowSec() + 0.30; }
     g_tipDown[h] = down; anyTip[h] = true;
@@ -898,7 +898,7 @@ static void tick() {
     }
   }
   if (*MODS[M_GOD].on) { Obj w = staticObj(K_WarNet, "<Instance>k__BackingField"); if (w) { *at<float>(w, o_wn_health) = *at<float>(w, o_wn_max); } }
-  if (*MODS[M_AMMO].on || *MODS[M_RAPID].on) { Obj arr = findAll(K_Gun); for (int i = 0; arr && i < alen(arr); i++) { Obj g = ((Obj*)aptr(arr))[i]; if (!g) continue; if (*MODS[M_AMMO].on) { *at<int>(g, o_gun_rounds) = 30; *at<int>(g, o_gun_chamber) = 1; *at<bool>(g, 0x1DC) = false; } if (*MODS[M_RAPID].on && o_gun_firerate >= 0) *at<float>(g, o_gun_firerate) = 0.05f; } }
+  if (*MODS[M_AMMO].on || *MODS[M_RAPID].on) { Obj arr = findAll(K_Gun); for (int i = 0; arr && i < alen(arr); i++) { Obj g = ((Obj*)aptr(arr))[i]; if (!g) continue; if (*MODS[M_AMMO].on) { *at<int>(g, o_gun_rounds) = 30; *at<int>(g, o_gun_chamber) = 1; *at<bool>(g, 0x1DC) = false; } if (*MODS[M_RAPID].on) *at<float>(g, 0x28C) = 0.f; } }
   if (*MODS[M_ROCKETS].on) { Field f = class_get_field_from_name(K_Gun, "RocketsLeft"); if (f) { int v = 99; field_static_set_value(f, &v); } }
   // drone mods: no cooldown, no distance limit, speed boost, invincible, clean camera
   { Obj arr = findAll(K_Drones); for (int i = 0; arr && i < alen(arr); i++) { Obj d = ((Obj*)aptr(arr))[i]; if (!d) continue;
@@ -947,8 +947,12 @@ static void tick() {
   static Patch P_canDamage;
   if (C.lobbyKill != P_canDamage.on) patchSet(P_canDamage, method(K_WarNet, "CanDamage", 1), C.lobbyKill, {A64_MOV_W0_1, A64_RET});
   // no despawn: set lifetime huge + patch Discard to RET so guns never get removed
-  static Patch P_discard;
-  if (C.noDespawn != P_discard.on) patchSet(P_discard, method(K_Armory, "Discard", 1), C.noDespawn, {A64_RET});
+  static Patch P_discard, P_shelve, P_clearIn;
+  if (C.noDespawn != P_discard.on) {
+    patchSet(P_discard, method(K_Armory, "Discard", 1), C.noDespawn, {A64_RET});
+    patchSet(P_shelve, method(K_Armory, "Shelve", 1), C.noDespawn, {A64_RET});
+    patchSet(P_clearIn, method(K_Armory, "ClearInside", 1), C.noDespawn, {A64_RET});
+  }
   if (C.noDespawn) { Obj ar = staticObj(K_Armory, "<Instance>k__BackingField"); if (ar) { int off = fieldOff(K_Armory, "droppedLifetime"); if (off >= 0) *at<float>(ar, off) = 999999.f; } }
   // voice injection: force Transmitting so TryTake gets called even when not speaking
   if (g_voiceInject && o_vc_transmitting >= 0 && K_VoiceCapture) {
