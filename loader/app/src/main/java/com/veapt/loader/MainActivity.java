@@ -45,7 +45,7 @@ public class MainActivity extends Activity {
     // buttons
     Button inject = button("INJECT  VEAPT INTO THE GAME", GREEN, 0xFF0B0D14, 20, () -> new Injector(this, this::say).inject()); LinearLayout.LayoutParams il = new LinearLayout.LayoutParams(-1, dp(74)); il.topMargin = dp(16); root.addView(inject, il);
     root.addView(row(button("Check root", PURPLE, TXT, 15, () -> new Injector(this, this::say).checkRoot()), button("Launch game", PURPLE, TXT, 15, this::launch), button("Restore original", 0xFF3A2A55, TXT, 15, () -> new Injector(this, this::say).restore())));
-    root.addView(row(button("Sounds", 0xFF232A3F, TXT, 15, () -> new Injector(this, this::say).sounds()), button("Show log", 0xFF232A3F, TXT, 15, () -> new Injector(this, this::say).showLog()), button("Update", 0xFF232A3F, GREEN, 15, () -> new Injector(this, this::say).selfUpdate(true))));
+    root.addView(row(button("Sounds", 0xFF232A3F, TXT, 15, () -> new Injector(this, this::say).sounds()), button("Show log", 0xFF232A3F, TXT, 15, () -> new Injector(this, this::say).showLog()), button("Update", 0xFF232A3F, GREEN, 15, () -> new Injector(this, this::say).selfUpdate(true)), button("Key ID", 0xFF232A3F, TXT, 15, () -> new Injector(this, this::say).keyId())));
     // log
     TextView lh = new TextView(this); lh.setText("LOG"); lh.setTextColor(DIM); lh.setLetterSpacing(0.2f); lh.setTextSize(13); lh.setPadding(dp(4), dp(18), 0, dp(6)); root.addView(lh);
     sv = new ScrollView(this); sv.setBackground(round(CARD, 14)); sv.setPadding(dp(14), dp(12), dp(14), dp(12)); logv = new TextView(this); logv.setTextColor(TXT); logv.setTypeface(Typeface.MONOSPACE); logv.setTextSize(14); sv.addView(logv);

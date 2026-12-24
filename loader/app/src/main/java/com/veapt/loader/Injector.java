@@ -41,19 +41,25 @@ final class Injector {
   private void loadKey() throws Exception {
     File kf = new File(ctx.getFilesDir(), "veapt.key"), cf = new File(ctx.getFilesDir(), "veapt.crt");
     if (!kf.exists()) {
-      try { run("cp " + DIR + "/veapt.key " + kf.getPath() + " && cp " + DIR + "/veapt.crt " + cf.getPath() + " && chmod 666 " + kf.getPath() + " " + cf.getPath()); } catch (Exception ignored) {}
+      if (su != null) try { run("cp " + DIR + "/veapt.key " + kf.getPath() + " && cp " + DIR + "/veapt.crt " + cf.getPath() + " && chmod 666 " + kf.getPath() + " " + cf.getPath()); } catch (Exception ignored) {}
     }
     if (!kf.exists()) {
       KeyPairGenerator g = KeyPairGenerator.getInstance("RSA"); g.initialize(2048); KeyPair kp = g.generateKeyPair(); X500Name n = new X500Name("CN=VEAPT");
       long now = System.currentTimeMillis(); X509Certificate c = new JcaX509CertificateConverter().getCertificate(new JcaX509v3CertificateBuilder(n, BigInteger.valueOf(now), new Date(now - 86400000L), new Date(now + 3650L * 86400000L), n, kp.getPublic()).build(new JcaContentSignerBuilder("SHA256withRSA").build(kp.getPrivate())));
       try (FileOutputStream o = new FileOutputStream(kf)) { o.write(kp.getPrivate().getEncoded()); } try (FileOutputStream o = new FileOutputStream(cf)) { o.write(c.getEncoded()); }
-      try { run("mkdir -p " + DIR + " && cp " + kf.getPath() + " " + DIR + "/veapt.key && cp " + cf.getPath() + " " + DIR + "/veapt.crt"); log.say("signing key created (backup in " + DIR + ")"); } catch (Exception e) { log.say("could not back up key to " + DIR); }
+      if (su != null) try { run("mkdir -p " + DIR + " && cp " + kf.getPath() + " " + DIR + "/veapt.key && cp " + cf.getPath() + " " + DIR + "/veapt.crt"); log.say("signing key created (backup in " + DIR + ")"); } catch (Exception e) { log.say("could not back up key to " + DIR); }
     }
     byte[] kb = readAll(kf); key = KeyFactory.getInstance("RSA").generatePrivate(new PKCS8EncodedKeySpec(kb));
     cert = (X509Certificate) java.security.cert.CertificateFactory.getInstance("X.509").generateCertificate(new FileInputStream(cf));
   }
   private static byte[] readAll(File f) throws IOException { try (FileInputStream i = new FileInputStream(f)) { ByteArrayOutputStream b = new ByteArrayOutputStream(); byte[] x = new byte[65536]; int r; while ((r = i.read(x)) > 0) b.write(x, 0, r); return b.toByteArray(); } }
 
+  /** Shows the signing fingerprint of patched copies made on this headset (what the game developer would need to approve). */
+  void keyId() throws Exception {
+    loadKey(); byte[] d = java.security.MessageDigest.getInstance("SHA-256").digest(cert.getEncoded()); StringBuilder sb = new StringBuilder();
+    for (int i = 0; i < d.length; i++) { if (i > 0) sb.append(':'); sb.append(String.format("%02X", d[i])); }
+    log.say("VEAPT signing key ID (SHA-256) for this headset:\n" + sb + "\n\nGive this to the game developer if they want to approve VEAPT on their side. It identifies patched copies made by THIS loader on THIS headset only.");
+  }
   // ---- inject ----
   void inject() throws Exception {
     if (!checkRoot()) return;
