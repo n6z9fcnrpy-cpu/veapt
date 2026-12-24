@@ -61,7 +61,9 @@ final class Injector {
     log.say("VEAPT signing key ID (SHA-256) for this headset:\n" + sb + "\n\nGive this to the game developer if they want to approve VEAPT on their side. It identifies patched copies made by THIS loader on THIS headset only.");
   }
   // ---- inject ----
-  void inject() throws Exception {
+  void inject() throws Exception { inject(true); }
+  /** mods=false: re-sign the untouched original only (diagnostic: does the game load without VEAPT inside it?). */
+  void inject(boolean mods) throws Exception {
     if (!checkRoot()) return;
     String src; try { src = ctx.getPackageManager().getApplicationInfo(PKG, 0).sourceDir; } catch (PackageManager.NameNotFoundException e) { log.say("TheNeverEndingWar (" + PKG + ") is not installed."); return; }
     log.say("game apk: " + src); log.say("[1/7] backing up original apk + save data to " + DIR);
@@ -72,8 +74,9 @@ final class Injector {
     run("[ -s " + DIR + "/backup/data.tar ] || [ -d " + DIR + "/backup/data_dir ]");  // refuse to uninstall without a backup
     log.say("[2/7] reading payload"); byte[] payload; try (InputStream in = ctx.getAssets().open("libmain.so")) { ByteArrayOutputStream b = new ByteArrayOutputStream(); byte[] x = new byte[65536]; int r; while ((r = in.read(x)) > 0) b.write(x, 0, r); payload = b.toByteArray(); }
     File work = new File(ctx.getFilesDir(), "work"); work.mkdirs(); File in = new File(work, "game.apk"), patched = new File(work, "patched.apk"), signed = new File(work, "signed.apk");
-    log.say("[3/7] copying game apk (" + new File(src).length() / 1048576 + " MB)"); run("cp " + src + " " + in.getPath() + " && chmod 666 " + in.getPath());
-    log.say("[4/7] patching (adds VEAPT payload, no files are touched on the game itself)"); ApkPatcher.patch(in, patched, payload);
+    String from = run("[ -f " + DIR + "/original.apk ] && echo y || echo n").contains("y") ? DIR + "/original.apk" : src;   // always build from the untouched original
+    log.say("[3/7] copying " + (from.equals(src) ? "installed" : "original") + " game apk"); run("cp " + from + " " + in.getPath() + " && chmod 666 " + in.getPath());
+    if (mods) { log.say("[4/7] patching (adds VEAPT payload)"); ApkPatcher.patch(in, patched, payload); } else { log.say("[4/7] TEST MODE: no VEAPT inside, original game only"); java.nio.file.Files.copy(in.toPath(), patched.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING); }
     log.say("[5/7] signing with this headset's VEAPT key"); loadKey();
     ApkSigner.SignerConfig sc = new ApkSigner.SignerConfig.Builder("veapt", key, Collections.singletonList(cert)).build();
     new ApkSigner.Builder(Collections.singletonList(sc)).setInputApk(patched).setOutputApk(signed).setV1SigningEnabled(false).setV2SigningEnabled(true).setV3SigningEnabled(true).setMinSdkVersion(24).build().sign();
@@ -85,7 +88,7 @@ final class Injector {
     run("[ -f " + DIR + "/backup/data.tar ] && tar -C /data/data -xf " + DIR + "/backup/data.tar || cp -a " + DIR + "/backup/data_dir/. /data/data/" + PKG + "/");
     run("chown -R " + nuid + ":" + nuid + " /data/data/" + PKG + " && restorecon -R /data/data/" + PKG + " || true");
     run("[ -d " + DIR + "/backup/ext/" + PKG + " ] && cp -a " + DIR + "/backup/ext/" + PKG + " /sdcard/Android/data/ || true");
-    run("rm -f " + TMP + "/veapt.apk"); log.say("DONE. Launch the game. Hold X + the top (index) trigger to open VEAPT.\nLog: /sdcard/Android/data/" + PKG + "/files/veapt.log");
+    run("rm -f " + TMP + "/veapt.apk"); log.say(mods ? "DONE. Launch the game. Hold X + the top (index) trigger to open VEAPT." : "DONE (TEST MODE, no mods inside). Launch the game and tell me: does it get past loading? YES or NO.");  log.say("Log: /sdcard/Android/data/" + PKG + "/files/veapt.log");
   }
   void sounds() throws Exception {
     if (!checkRoot()) return; String dst = "/sdcard/Android/data/" + PKG + "/files/sounds";
