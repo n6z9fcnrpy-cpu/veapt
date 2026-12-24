@@ -48,7 +48,7 @@ struct Cfg {
   bool god = false, ammo = false, speed = false, jump = false, arms = false, noclip = false, platforms = false,
        pull = false, camTimer = false, esp = false, aim = false, finger = true, rapidFire = false, infRockets = false,
        lobbyKill = false, noDespawn = false, droneGod = false, droneClean = false, noRecoil = false, hitMarker = false,
-       giantMode = false, gravGun = false;
+       giantMode = false, gravGun = false, spawnGunMode = false;
   int pullBtn = 1;      // 0 trigger, 1 grip (lower trigger)  (platforms use the other one)
   int pullSpeed = 1;    // 0..2
   int speedMult = 1;    // 0..2
@@ -63,6 +63,7 @@ struct Cfg {
   int vehSpeed = 0;     // 0..2 (1x, 2x, 4x)
   int rigScale = 0;     // 0..3 (1x, 2x, 3x, 0.5x)
   int voicePitch = 0;   // 0..2 (normal, high/chipmunk, low/demon)
+  int spawnType = 0;    // 0..N (gun types + heli + jeep)
 } C;
 static const float PULL_SPEED[3] = {3.5f, 6.5f, 11.f};
 static const float SPEED_MULT[3] = {1.5f, 2.0f, 3.0f};
@@ -95,13 +96,14 @@ static Mod MODS[] = {
     {"Hit marker", "Dot showing where your gun aims", &C.hitMarker, applyAll, false},
     {"Giant mode", "Scale your rig up or down", &C.giantMode, applyAll, false},
     {"Gravity gun", "Pull any object to your hand", &C.gravGun, applyAll, false},
+    {"Spawn gun", "Trigger spawns at aim point", &C.spawnGunMode, applyAll, false},
 };
-enum { M_GOD, M_AMMO, M_SPEED, M_JUMP, M_ARMS, M_NOCLIP, M_PLAT, M_PULL, M_CAM, M_ESP, M_AIM, M_FINGER, M_RAPID, M_ROCKETS, M_LOBBYKILL, M_NODESPAWN, M_DRONEGOD, M_DRONECLEAN, M_NORECOIL, M_HITMARKER, M_GIANT, M_GRAVGUN, M_COUNT };
+enum { M_GOD, M_AMMO, M_SPEED, M_JUMP, M_ARMS, M_NOCLIP, M_PLAT, M_PULL, M_CAM, M_ESP, M_AIM, M_FINGER, M_RAPID, M_ROCKETS, M_LOBBYKILL, M_NODESPAWN, M_DRONEGOD, M_DRONECLEAN, M_NORECOIL, M_HITMARKER, M_GIANT, M_GRAVGUN, M_SPAWNGUN, M_COUNT };
 
 static void saveCfg() {
   char p[300]; snprintf(p, sizeof p, "%s/veapt_settings.txt", g_filesdir); FILE* f = fopen(p, "w"); if (!f) return;
   for (int i = 0; i < M_COUNT; i++) fprintf(f, "m%d=%d\n", i, *MODS[i].on ? 1 : 0);
-  fprintf(f, "pullBtn=%d\npullSpeed=%d\nspeedMult=%d\naimStrength=%d\naimCone=%d\npokeHand=%d\nmenuMode=%d\nmasterVol=%d\nmusicVol=%d\nvoiceVol=%d\ndroneSpeed=%d\nvehSpeed=%d\nrigScale=%d\nvoicePitch=%d\n", C.pullBtn, C.pullSpeed, C.speedMult, C.aimStrength, C.aimCone, C.pokeHand, C.menuMode, C.masterVol, C.musicVol, C.voiceVol, C.droneSpeed, C.vehSpeed, C.rigScale, C.voicePitch);
+  fprintf(f, "pullBtn=%d\npullSpeed=%d\nspeedMult=%d\naimStrength=%d\naimCone=%d\npokeHand=%d\nmenuMode=%d\nmasterVol=%d\nmusicVol=%d\nvoiceVol=%d\ndroneSpeed=%d\nvehSpeed=%d\nrigScale=%d\nvoicePitch=%d\nspawnType=%d\n", C.pullBtn, C.pullSpeed, C.speedMult, C.aimStrength, C.aimCone, C.pokeHand, C.menuMode, C.masterVol, C.musicVol, C.voiceVol, C.droneSpeed, C.vehSpeed, C.rigScale, C.voicePitch, C.spawnType);
   fclose(f);
 }
 static void loadCfg() {
@@ -115,6 +117,7 @@ static void loadCfg() {
     else if (!strcmp(k, "masterVol")) C.masterVol = v % 11; else if (!strcmp(k, "musicVol")) C.musicVol = v % 11; else if (!strcmp(k, "voiceVol")) C.voiceVol = v % 11;
     else if (!strcmp(k, "droneSpeed")) C.droneSpeed = v % 3; else if (!strcmp(k, "vehSpeed")) C.vehSpeed = v % 3;
     else if (!strcmp(k, "rigScale")) C.rigScale = v % 4; else if (!strcmp(k, "voicePitch")) C.voicePitch = v % 3;
+    else if (!strcmp(k, "spawnType")) C.spawnType = v;
   }
   fclose(f);
 }
@@ -512,7 +515,7 @@ static const uint32_t COL_BG = RGBA(10, 12, 20, 238), COL_ACC = RGBA(0, 229, 255
 
 enum Kind { K_TOGGLE, K_BUTTON, K_CYCLE };
 enum Act { A_STOP, A_HEAL, A_HELI, A_CAR, A_HELI_HOME, A_CAR_HOME, A_MAG, A_RECENTER, A_PANIC, A_CLOSE, A_SPAWNGUN, A_CLONE, A_SPAWN10, A_SPAWN100, A_RIGGUN };
-enum Cyc { Y_MENUMODE, Y_SPAGE, Y_PULLBTN, Y_PULLSPD, Y_SPEEDM, Y_AIMSTR, Y_AIMCONE, Y_POKE, Y_GUNTYPE, Y_MASTERVOL, Y_MUSICVOL, Y_VOICEVOL, Y_DRONESPD, Y_VEHSPD, Y_RIGSCALE, Y_VOICEPITCH };
+enum Cyc { Y_MENUMODE, Y_SPAGE, Y_PULLBTN, Y_PULLSPD, Y_SPEEDM, Y_AIMSTR, Y_AIMCONE, Y_POKE, Y_GUNTYPE, Y_MASTERVOL, Y_MUSICVOL, Y_VOICEVOL, Y_DRONESPD, Y_VEHSPD, Y_RIGSCALE, Y_VOICEPITCH, Y_SPAWNTYPE };
 static int g_gunType = 0; static int g_gunCount = 0;
 static char g_gunNames[20][32] = {}; // cached gun names from Armory
 static void cacheGunNames() {
@@ -535,7 +538,7 @@ static std::vector<Tab> g_tabs = {
     {"COMBAT", {{"God mode", "Can't take damage", K_TOGGLE, M_GOD}, {"Inf ammo", "Never run out", K_TOGGLE, M_AMMO}, {"Rapid fire", "No fire delay", K_TOGGLE, M_RAPID}, {"Inf rockets", "1-hand rapid RPG", K_TOGGLE, M_ROCKETS}, {"No recoil", "Zero kickback", K_TOGGLE, M_NORECOIL}, {"Hit marker", "Aim dot on guns", K_TOGGLE, M_HITMARKER}, {"Kill anyone", "Lobby + team kills", K_TOGGLE, M_LOBBYKILL}, {"Heal", "Full HP now", K_BUTTON, A_HEAL}}},
     {"MOVE", {{"Speed", "Move faster", K_TOGGLE, M_SPEED}, {"Move speed", "How fast", K_CYCLE, Y_SPEEDM}, {"Jump+", "Higher jumps", K_TOGGLE, M_JUMP}, {"Long arms", "Longer reach", K_TOGGLE, M_ARMS}, {"Fly", "Point and fly", K_TOGGLE, M_PULL}, {"Fly button", "Trigger/Grip", K_CYCLE, Y_PULLBTN}, {"Fly speed", "How fast", K_CYCLE, Y_PULLSPD}, {"Noclip", "Through walls", K_TOGGLE, M_NOCLIP}, {"Platforms", "Air platforms", K_TOGGLE, M_PLAT}}},
     {"DRONE", {{"No cooldown", "Instant reuse", K_TOGGLE, M_CAM}, {"Clean cam", "No grain/HUD", K_TOGGLE, M_DRONECLEAN}, {"Invincible", "Can't crash", K_TOGGLE, M_DRONEGOD}, {"Drone speed", "How fast", K_CYCLE, Y_DRONESPD}}},
-    {"SPAWN", {{"Spawn gun", "Drop gun here", K_BUTTON, A_SPAWNGUN}, {"Rig gun", "Gun on your hand", K_BUTTON, A_RIGGUN}, {"Spawn x10", "10 guns", K_BUTTON, A_SPAWN10}, {"Spawn x100", "100 guns", K_BUTTON, A_SPAWN100}, {"Gun type", "Which gun", K_CYCLE, Y_GUNTYPE}, {"Spawn mag", "Drop ammo", K_BUTTON, A_MAG}, {"No despawn", "Guns stay forever", K_TOGGLE, M_NODESPAWN}, {"Helicopter", "Spawn heli", K_BUTTON, A_HELI}, {"Jeep", "Spawn jeep", K_BUTTON, A_CAR}, {"Veh speed", "Car/heli speed", K_CYCLE, Y_VEHSPD}}},
+    {"SPAWN", {{"Spawn gun", "Trigger spawns at aim", K_TOGGLE, M_SPAWNGUN}, {"Spawn type", "What to spawn", K_CYCLE, Y_SPAWNTYPE}, {"Drop here", "Spawn 1 at you", K_BUTTON, A_SPAWNGUN}, {"Spawn x10", "10 guns", K_BUTTON, A_SPAWN10}, {"Spawn x100", "100 guns", K_BUTTON, A_SPAWN100}, {"Gun type", "For drop/x10/x100", K_CYCLE, Y_GUNTYPE}, {"Spawn mag", "Drop ammo", K_BUTTON, A_MAG}, {"No despawn", "Guns stay forever", K_TOGGLE, M_NODESPAWN}, {"Veh speed", "Car/heli speed", K_CYCLE, Y_VEHSPD}}},
     {"ESP", {{"Player ESP", "See through walls", K_TOGGLE, M_ESP}, {"Aim assist", "Auto-aim", K_TOGGLE, M_AIM}, {"Strength", "How strong", K_CYCLE, Y_AIMSTR}, {"Cone", "How wide", K_CYCLE, Y_AIMCONE}}},
     {"FUN", {{"Giant mode", "Scale yourself", K_TOGGLE, M_GIANT}, {"Rig scale", "How big", K_CYCLE, Y_RIGSCALE}, {"Gravity gun", "Pull objects", K_TOGGLE, M_GRAVGUN}, {"Spawn clone", "Copy of your rig", K_BUTTON, A_CLONE}, {"Voice pitch", "Change voice", K_CYCLE, Y_VOICEPITCH}}},
     {"SOUNDS", {}},
@@ -570,6 +573,11 @@ static const char* cycText(int id, char* b, size_t n) {
     case Y_VEHSPD: { const char* t[] = {"1x", "2x", "4x"}; return t[C.vehSpeed]; }
     case Y_RIGSCALE: { const char* t[] = {"1x", "2x", "3x", "0.5x"}; return t[C.rigScale]; }
     case Y_VOICEPITCH: { const char* t[] = {"Normal", "Chipmunk", "Demon"}; return t[C.voicePitch]; }
+    case Y_SPAWNTYPE: { cacheGunNames(); int total = (g_gunCount > 0 ? g_gunCount : 10) + 2;
+      if (C.spawnType < total - 2) { if (g_gunCount > 0) snprintf(b, n, "%s", g_gunNames[C.spawnType]); else snprintf(b, n, "Gun %d", C.spawnType); }
+      else if (C.spawnType == total - 2) snprintf(b, n, "Helicopter");
+      else snprintf(b, n, "Jeep");
+      return b; }
   } return "";
 }
 static void cycle(int id) {
@@ -577,7 +585,8 @@ static void cycle(int id) {
     case Y_AIMSTR: C.aimStrength = (C.aimStrength + 1) & 3; break; case Y_AIMCONE: C.aimCone = (C.aimCone + 1) & 3; break; case Y_POKE: C.pokeHand = (C.pokeHand + 1) % 3; break; case Y_GUNTYPE: cacheGunNames(); g_gunType = (g_gunType + 1) % (g_gunCount > 0 ? g_gunCount : 10); break;
     case Y_MASTERVOL: C.masterVol = (C.masterVol + 1) % 11; break; case Y_MUSICVOL: C.musicVol = (C.musicVol + 1) % 11; break; case Y_VOICEVOL: C.voiceVol = (C.voiceVol + 1) % 11; break;
     case Y_DRONESPD: C.droneSpeed = (C.droneSpeed + 1) % 3; break; case Y_VEHSPD: C.vehSpeed = (C.vehSpeed + 1) % 3; break;
-    case Y_RIGSCALE: C.rigScale = (C.rigScale + 1) % 4; break; case Y_VOICEPITCH: C.voicePitch = (C.voicePitch + 1) % 3; break; }
+    case Y_RIGSCALE: C.rigScale = (C.rigScale + 1) % 4; break; case Y_VOICEPITCH: C.voicePitch = (C.voicePitch + 1) % 3; break;
+    case Y_SPAWNTYPE: { cacheGunNames(); int total = (g_gunCount > 0 ? g_gunCount : 10) + 2; C.spawnType = (C.spawnType + 1) % total; } break; }
   applyAll();
 }
 // layout
@@ -1094,6 +1103,28 @@ static void tick() {
         void* a[1] = {&toHand}; call(m_rbVelSet, bestRB, a);
       }
     }
+  }
+  // spawn gun mode: trigger spawns selected thing at aim point
+  if (C.spawnGunMode && !g_open) {
+    static bool prevTrigR = false;
+    bool trigR = idxR > 0.8f;
+    if (trigR && !prevTrigR) {
+      if (!C.noDespawn) { C.noDespawn = true; *MODS[M_NODESPAWN].on = true; applyAll(); saveCfg(); }
+      Obj rh = handT(0); if (rh) {
+        V3 hp = posOf(rh), hf = fwdOf(rh); V3 sp = hp + hf * 3.f;
+        cacheGunNames(); int gunMax = g_gunCount > 0 ? g_gunCount : 10; int total = gunMax + 2;
+        int st = C.spawnType % total;
+        if (st < gunMax) {
+          Obj ar = staticObj(K_Armory, "<Instance>k__BackingField");
+          if (ar && g_makePersonal) { Q4 q = rotOf(rh); void* args[3] = {&st, &sp, &q}; call(g_makePersonal, ar, args); }
+        } else if (st == gunMax) {
+          actVehicle("Chopper", false);
+        } else {
+          actVehicle("Jeep", false);
+        }
+      }
+    }
+    prevTrigR = trigR;
   }
   // volume controls: AudioListener.volume (master), MatchFlow music, voice (mic sensitivity)
   { float mv = C.masterVol * 0.1f; void* a[1] = {&mv}; Meth alv = methodSig(klass("UnityEngine", "AudioListener"), "set_volume", {"System.Single"}); if (alv) call(alv, nullptr, a); }
