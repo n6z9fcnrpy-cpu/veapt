@@ -96,7 +96,7 @@ enum { M_GOD, M_AMMO, M_SPEED, M_JUMP, M_ARMS, M_NOCLIP, M_PLAT, M_PULL, M_CAM, 
 static void saveCfg() {
   char p[300]; snprintf(p, sizeof p, "%s/veapt_settings.txt", g_filesdir); FILE* f = fopen(p, "w"); if (!f) return;
   for (int i = 0; i < M_COUNT; i++) fprintf(f, "m%d=%d\n", i, *MODS[i].on ? 1 : 0);
-  fprintf(f, "pullBtn=%d\npullSpeed=%d\nspeedMult=%d\naimStrength=%d\naimCone=%d\npokeHand=%d\nmenuMode=%d\n", C.pullBtn, C.pullSpeed, C.speedMult, C.aimStrength, C.aimCone, C.pokeHand, C.menuMode);
+  fprintf(f, "pullBtn=%d\npullSpeed=%d\nspeedMult=%d\naimStrength=%d\naimCone=%d\npokeHand=%d\nmenuMode=%d\nmasterVol=%d\nmusicVol=%d\nvoiceVol=%d\ndroneSpeed=%d\nvehSpeed=%d\n", C.pullBtn, C.pullSpeed, C.speedMult, C.aimStrength, C.aimCone, C.pokeHand, C.menuMode, C.masterVol, C.musicVol, C.voiceVol, C.droneSpeed, C.vehSpeed);
   fclose(f);
 }
 static void loadCfg() {
@@ -107,6 +107,8 @@ static void loadCfg() {
     else if (!strcmp(k, "pullBtn")) C.pullBtn = v & 1; else if (!strcmp(k, "pullSpeed")) C.pullSpeed = v % 3;
     else if (!strcmp(k, "speedMult")) C.speedMult = v % 3; else if (!strcmp(k, "aimStrength")) C.aimStrength = v & 3;
     else if (!strcmp(k, "aimCone")) C.aimCone = v & 3; else if (!strcmp(k, "pokeHand")) C.pokeHand = v % 3; else if (!strcmp(k, "menuMode")) C.menuMode = v & 1;
+    else if (!strcmp(k, "masterVol")) C.masterVol = v % 11; else if (!strcmp(k, "musicVol")) C.musicVol = v % 11; else if (!strcmp(k, "voiceVol")) C.voiceVol = v % 11;
+    else if (!strcmp(k, "droneSpeed")) C.droneSpeed = v % 3; else if (!strcmp(k, "vehSpeed")) C.vehSpeed = v % 3;
   }
   fclose(f);
 }
@@ -267,7 +269,7 @@ static Obj localRig() {
 }
 static Obj handT(int hand /*0 R 1 L*/) {
   Obj r = localRig(); Obj t = nullptr; if (r) { int a = hand ? o_rig_lc : o_rig_rc, b = hand ? o_rig_lt : o_rig_rt; if (a >= 0) t = *at<Obj>(r, a); if (!alive(t) && b >= 0) t = *at<Obj>(r, b); }
-  if (!alive(t)) { Obj p = staticObj(K_Player, "<Instance>k__BackingField"); t = p ? *at<Obj>(p, hand ? o_pl_lh : o_pl_rh) : nullptr; }
+  if (!alive(t)) { Obj p = staticObj(K_Player, "_instance"); if (!p) p = staticObj(K_Player, "<Instance>k__BackingField"); t = p ? *at<Obj>(p, hand ? o_pl_lh : o_pl_rh) : nullptr; }
   return alive(t) ? t : nullptr;
 }
 static Obj playerObj() { Obj p = staticObj(K_Player, "_instance"); if (!p) p = staticObj(K_Player, "<Instance>k__BackingField"); if (p != g_player) { g_player = p; g_origSet = false; } return g_player; }
@@ -561,7 +563,7 @@ static void cycle(int id) {
   applyAll();
 }
 // layout
-static const int TAB_X = 16, TAB_W = 164, TAB_Y = 80, TAB_H = 36, TAB_G = 4, ROW_X = 200, ROW_W = 584, ROW_Y = 80, ROW_H = 52, ROW_G = 6;
+static const int TAB_X = 16, TAB_W = 164, TAB_Y = 80, TAB_H = 36, TAB_G = 4, ROW_X = 200, ROW_W = 584, ROW_Y = 80, ROW_H = 46, ROW_G = 4;
 static std::vector<int> currentOn() { std::vector<int> v; for (int i = 0; i < M_COUNT; i++) if (*MODS[i].on) v.push_back(i); return v; }
 
 // ---- cool-UI helpers ----
@@ -603,7 +605,7 @@ static void switchW(Surf& s, int x, int y, bool on) { rrect(s, x, y, 76, 36, 18,
 static void cornersOff(Surf& s, float r) { for (int j = 0; j < (int)r + 2; j++) for (int i = 0; i < (int)r + 2; i++) { int xs[4] = {i, s.w - 1 - i, i, s.w - 1 - i}, ys[4] = {j, j, s.h - 1 - j, s.h - 1 - j}; float cxs[4] = {r, s.w - r, r, s.w - r}, cys[4] = {r, r, s.h - r, s.h - r};
     for (int k = 0; k < 4; k++) { float d = sqrtf((xs[k] + .5f - cxs[k]) * (xs[k] + .5f - cxs[k]) + (ys[k] + .5f - cys[k]) * (ys[k] + .5f - cys[k])); bool corner = (k % 2 == 0 ? xs[k] < r : xs[k] > s.w - r) && (k < 2 ? ys[k] < r : ys[k] > s.h - r); if (corner && d > r) s.px[(size_t)ys[k] * s.w + xs[k]] = 0; } } }
 static void textS(Surf& s, int x, int y, const char* t, float sc, uint32_t c, uint32_t sh) { text(s, x + 2, y + 2, t, sc, sh); text(s, x, y, t, sc, c); }
-static int iconOfTab(const char* n) { const char* k[] = {"GUNS", "MOVE", "FLY", "SPAWN", "ESP", "AIM", "SOUNDS", "ON", "SETTINGS"}; for (int i = 0; i < 9; i++) if (!strcmp(n, k[i])) return i; return 8; }
+static int iconOfTab(const char* n) { const char* k[] = {"COMBAT", "MOVE", "DRONE", "SPAWN", "ESP", "AIM", "SOUNDS", "ON", "SETTINGS"}; for (int i = 0; i < 9; i++) if (!strcmp(n, k[i])) return i; return 8; }
 
 static void drawBoot(Surf& s, double t) {
   s.clear(RGBA(3, 2, 8, 255));
@@ -641,13 +643,13 @@ static void drawMenuBase(Surf& s) {
       rrect(s, x, y, 284, 62, 14, hv ? C_CARDH : C_CARD); rrect(s, x, y + 10, 5, 42, 2, MODS[on[k]].failed ? COL_BAD : C_GRN);
       text(s, x + 18, y + 8, MODS[on[k]].name, 1.4f, COL_TXT); text(s, x + 18, y + 36, MODS[on[k]].failed ? "FAILED - not active" : "ON  -  poke to turn off", 1.0f, MODS[on[k]].failed ? COL_BAD : C_GRN); }
   } else {
-    for (int i = 0; i < (int)tb.items.size() && i < 7; i++) {
+    for (int i = 0; i < (int)tb.items.size() && i < 9; i++) {
       Item& it = tb.items[i]; int y = ROW_Y + i * (ROW_H + ROW_G); bool hv = g_hover == i; if (hv) glow(s, ROW_X, y, ROW_W, ROW_H, 14, C_PUR, 3); rrect(s, ROW_X, y, ROW_W, ROW_H, 14, hv ? C_CARDH : C_CARD);
-      text(s, ROW_X + 20, y + 6, it.label, 1.3f, COL_TXT); { std::string d = it.desc; if (d.size() > 40) d.resize(40); text(s, ROW_X + 20, y + 30, d.c_str(), 0.9f, C_DIM); }
+      text(s, ROW_X + 20, y + 4, it.label, 1.2f, COL_TXT); { std::string d = it.desc; if (d.size() > 40) d.resize(40); text(s, ROW_X + 20, y + 26, d.c_str(), 0.9f, C_DIM); }
       int rx = ROW_X + ROW_W - 100;
-      if (it.kind == K_TOGGLE) { bool onv = *MODS[it.id].on; if (MODS[it.id].failed) { rrect(s, rx - 20, y + 14, 116, 36, 18, RGBA(120, 30, 30)); text(s, rx - 4, y + 21, "FAILED", 1.2f, COL_TXT); } else switchW(s, rx, y + 14, onv); }
-      else if (it.kind == K_CYCLE) { char b[32] = ""; const char* r = cycText(it.id, b, sizeof b); int tw2 = textW(r, 1.3f); rrect(s, ROW_X + ROW_W - tw2 - 70, y + 13, tw2 + 52, 38, 19, RGBA(70, 40, 130)); text(s, ROW_X + ROW_W - tw2 - 70 + 8, y + 20, "<", 1.3f, C_GRN); text(s, ROW_X + ROW_W - tw2 - 70 + 26, y + 20, r, 1.3f, COL_TXT); text(s, ROW_X + ROW_W - 34, y + 20, ">", 1.3f, C_GRN); }
-      else { rrect(s, rx - 12, y + 13, 104, 38, 19, C_GRN); text(s, rx + 12, y + 20, "RUN", 1.4f, RGBA(10, 8, 20)); }
+      if (it.kind == K_TOGGLE) { bool onv = *MODS[it.id].on; if (MODS[it.id].failed) { rrect(s, rx - 20, y + 8, 116, 30, 15, RGBA(120, 30, 30)); text(s, rx - 4, y + 13, "FAILED", 1.1f, COL_TXT); } else switchW(s, rx, y + 8, onv); }
+      else if (it.kind == K_CYCLE) { char b[32] = ""; const char* r = cycText(it.id, b, sizeof b); int tw2 = textW(r, 1.2f); rrect(s, ROW_X + ROW_W - tw2 - 66, y + 8, tw2 + 48, 32, 16, RGBA(70, 40, 130)); text(s, ROW_X + ROW_W - tw2 - 66 + 8, y + 14, "<", 1.2f, C_GRN); text(s, ROW_X + ROW_W - tw2 - 66 + 24, y + 14, r, 1.2f, COL_TXT); text(s, ROW_X + ROW_W - 34, y + 14, ">", 1.2f, C_GRN); }
+      else { rrect(s, rx - 12, y + 8, 104, 32, 16, C_GRN); text(s, rx + 12, y + 13, "RUN", 1.3f, RGBA(10, 8, 20)); }
     }
   }
   rrect(s, 16, 504, 768, 44, 12, RGBA(0, 0, 0, 120)); text(s, 30, 516, g_desc.c_str(), 1.15f, C_DIM); text(s, 560, 516, "X + trigger: close", 0.95f, RGBA(110, 100, 150));
@@ -764,7 +766,7 @@ static int hitTest(float px, float py) {  // returns hover id: <100 item, 700+ m
   for (int i = 0; i < (int)g_tabs.size(); i++) { int y = TAB_Y + i * (TAB_H + TAB_G); if (px >= TAB_X && px <= TAB_X + TAB_W && py >= y && py <= y + TAB_H) return 800 + i; }
   Tab& tb = g_tabs[g_tab];
   if (!strcmp(tb.name, "ON")) { auto on = currentOn(); for (int k = 0; k < (int)on.size() && k < 8; k++) { int col = k / 4, row = k % 4; int x = ROW_X + col * 296, y = ROW_Y + 44 + row * 70; if (px >= x && px <= x + 284 && py >= y && py <= y + 60) return 700 + on[k]; } return -1; }
-  for (int i = 0; i < (int)tb.items.size() && i < 7; i++) { int y = ROW_Y + i * (ROW_H + ROW_G); if (px >= ROW_X && px <= ROW_X + ROW_W && py >= y && py <= y + ROW_H) return i; }
+  for (int i = 0; i < (int)tb.items.size() && i < 9; i++) { int y = ROW_Y + i * (ROW_H + ROW_G); if (px >= ROW_X && px <= ROW_X + ROW_W && py >= y && py <= y + ROW_H) return i; }
   return -1;
 }
 static void clickId(int id) {
