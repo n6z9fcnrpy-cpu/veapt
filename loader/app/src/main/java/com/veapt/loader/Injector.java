@@ -99,14 +99,44 @@ final class Injector {
     log.say("installing - VEAPT will close. Open it again to use " + l[0] + ".");
     run("(sleep 1; pm install -r -d " + TMP + "/veapt_update.apk; rm -f " + TMP + "/veapt_update.apk) >/dev/null 2>&1 &"); return true;
   }
+  private String netCheck() {
+    String air = "unknown"; try { air = android.provider.Settings.Global.getInt(ctx.getContentResolver(), android.provider.Settings.Global.AIRPLANE_MODE_ON, 0) == 1 ? "ON" : "off"; } catch (Exception ignored) {}
+    String epic; try { java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL("https://api.epicgames.dev/").openConnection(); c.setConnectTimeout(6000); c.setReadTimeout(6000); c.setRequestMethod("HEAD"); int rc = c.getResponseCode(); epic = "reachable (answered " + rc + ")"; } catch (Exception e) { epic = "NOT reachable (" + e.getClass().getSimpleName() + ")"; }
+    return "airplane mode: " + air + "\n  Epic online services: " + epic;
+  }
   void showLog() throws Exception {
     if (!checkRoot()) return;
-    log.say("---- veapt.log (last 40 lines) ----");
-    try { log.say(run("tail -n 40 /sdcard/Android/data/" + PKG + "/files/veapt.log").trim()); } catch (Exception e) { log.say("no veapt.log yet (the payload has not started, or the game was never launched after Inject)"); }
-    log.say("---- logcat VEAPT (last 30) ----");
-    try { log.say(run("logcat -d -s VEAPT:I | tail -n 30").trim()); } catch (Exception e) { log.say("no logcat output"); }
-    log.say("---- crash/fatal lines for the game ----");
-    try { log.say(run("logcat -d | grep -E 'FATAL|Fatal signal|" + PKG + "' | tail -n 15").trim()); } catch (Exception e) { log.say("none"); }
+    String raw = ""; try { raw = run("tail -n 300 /sdcard/Android/data/" + PKG + "/files/veapt.log"); } catch (Exception e) { }
+    boolean running = false; try { running = !run("pidof " + PKG).trim().isEmpty(); } catch (Exception e) { }
+    String net = netCheck(); boolean epicOk = net.contains("reachable (answered");
+    boolean started = raw.contains("VEAPT payload starting"), classes = raw.contains("game classes ok"), hooks = raw.contains("hooks: tick=1"), firstTick = raw.contains("first tick"), objs = raw.contains("objects created"), placed = raw.contains("panel placed at"), frame = raw.contains("menu frame uploaded");
+    int ticks = -1; double lastT = 0; java.util.regex.Matcher m = java.util.regex.Pattern.compile("\\[\\s*([0-9.]+)s\\] alive ticks=(\\d+)").matcher(raw); while (m.find()) { lastT = Double.parseDouble(m.group(1)); ticks = Integer.parseInt(m.group(2)); }
+    String crash = ""; try { crash = run("logcat -d | grep -E 'FATAL EXCEPTION|Fatal signal' | tail -n 2").trim(); } catch (Exception e) { }
+    String said = ""; try { said = run("logcat -d -t 600 | grep -iE 'EOS|epic|login|auth|timed out|unable to resolve|connection' | tail -n 4").trim(); } catch (Exception e) { }
+    StringBuilder sb = new StringBuilder();
+    // ---- plain-English verdict ----
+    sb.append("WHAT IS GOING ON\n");
+    String why, suspect, tryThis;
+    if (!crash.isEmpty() && !running) { why = "The game crashed."; suspect = "Most likely my payload hit a bug in this game build."; tryThis = "Press Restore original to get the normal game back, then send me the line under THE GAME CRASHED below."; }
+    else if (raw.isEmpty()) { why = "VEAPT has not run inside the game yet."; suspect = "The game was not launched since Inject, or Inject did not finish."; tryThis = "Press Inject, wait for DONE, launch the game, wait 60 seconds, then press Show log again."; }
+    else if (!running) { why = "The game is not running right now, so this log is from an earlier launch."; suspect = "n/a"; tryThis = "Launch the game, wait 60 seconds (or until it gets stuck), then press Show log again."; }
+    else if (!started) { why = "The game is running but VEAPT never started inside it."; suspect = "The game launched an unpatched copy, or the install did not take."; tryThis = "Press Inject again and make sure it ends with DONE."; }
+    else if (!classes || !hooks) { why = "VEAPT started but could not attach to the game's code."; suspect = "The game build is different from v1.9, or the game had not finished starting."; tryThis = "Send me the PROBLEMS lines below."; }
+    else if (!firstTick) { why = "The game is stuck on its loading screen. VEAPT is loaded and waiting, but the game never reached the playable world" + (ticks >= 0 ? " (VEAPT has been waiting about " + (int) lastT + " seconds)." : "."); 
+      if (!epicOk) { suspect = "Your headset cannot reach Epic's online services, which the game needs to finish loading. That is the most likely cause."; tryThis = "Turn Wi-Fi on and turn airplane mode OFF, then relaunch the game."; }
+      else { suspect = "The headset is online, so it is probably the game rejecting the re-signed copy (login or anti-cheat), or something VEAPT changed while loading."; tryThis = "Press Restore original and launch. If the normal game loads fine, the patched copy is the problem, and you should tell me: 'LOADS WHEN RESTORED'. If the normal game also hangs, it is the network or the game itself."; } }
+    else if (!placed) { why = "The game is running and VEAPT is hooked, but the menu has not been opened yet."; suspect = "n/a"; tryThis = "In the game hold X plus the top (index) trigger."; }
+    else if (!frame) { why = "The menu was placed but no picture was sent to the screen."; suspect = "The menu texture could not be created."; tryThis = "Send me the PROBLEMS lines below."; }
+    else { why = "Everything inside VEAPT worked: the game loaded and the menu picture was drawn."; suspect = "If you still do not see the menu, it may be drawn in the wrong place."; tryThis = "Hold X plus the top trigger, then press the Re-center button inside the menu (SETTINGS tab), and tell me what you see."; }
+    sb.append("  ").append(why).append("\n\nWHAT I SUSPECT\n  ").append(suspect).append("\n\nTRY THIS\n  ").append(tryThis).append("\n\n");
+    sb.append("CHECKS\n  game running: ").append(running ? "yes" : "no").append("\n  ").append(net).append('\n');
+    String[][] checks = {{"VEAPT payload starting", "VEAPT started inside the game"}, {"game classes ok", "Game code found"}, {"hooks: tick=1", "Per-frame hook installed"}, {"first tick", "Game reached the playable world"}, {"objects created", "Menu objects created"}, {"panel placed at", "Menu placed in front of you"}, {"menu frame uploaded", "Menu picture drawn"}};
+    for (String[] c : checks) sb.append(raw.contains(c[0]) ? "  OK       " : "  not yet  ").append(c[1]).append('\n');
+    StringBuilder prob = new StringBuilder(); for (String l : raw.split("\n")) { String u = l.toLowerCase(); if (u.contains("fail") || u.contains("not found") || u.contains("missing") || u.contains("exception") || u.contains("no usable")) prob.append("  ! ").append(l.trim()).append('\n'); }
+    if (prob.length() > 0) sb.append("\nPROBLEMS\n").append(prob);
+    if (!said.isEmpty()) sb.append("\nWHAT THE GAME SAID\n  ").append(said.replace("\n", "\n  ")).append('\n');
+    if (!crash.isEmpty()) sb.append("\nTHE GAME CRASHED\n  ").append(crash.replace("\n", "\n  ")).append('\n');
+    log.say(sb.toString());
   }
   void restore() throws Exception {
     if (!checkRoot()) return; if (!new File(DIR).exists() && !run("[ -f " + DIR + "/original.apk ] && echo y || echo n").contains("y")) { log.say("no original.apk backup found in " + DIR); return; }

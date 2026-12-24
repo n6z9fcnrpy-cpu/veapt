@@ -20,6 +20,9 @@ Put 16-bit PCM `.wav` files in `/sdcard/VEAPT/sounds` (or your Downloads), press
 ## If something fails, tell the developer one of
 `NO ROOT` - the last `[n/7]` step shown - `ERROR: ...` line - `NO MENU` - `[FAIL] <stage>` on the boot screen - `CRASH ON START` - `<mod name> DOES NOTHING` - `CAN'T CONNECT`.
 
+## Show log
+Press **Show log** in the loader: it tells you in plain English what is going on (game stuck on loading? headset cannot reach Epic? menu hidden?), what it suspects, and what to try.
+
 ## Logs / settings
 `/sdcard/Android/data/com.sef.THEWARRR/files/veapt.log` and `veapt_settings.txt`.
 

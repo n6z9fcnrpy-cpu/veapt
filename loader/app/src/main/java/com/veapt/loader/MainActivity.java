@@ -5,6 +5,8 @@ import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.animation.ObjectAnimator;
+import android.animation.ValueAnimator;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.text.SpannableStringBuilder;
@@ -23,12 +25,13 @@ public class MainActivity extends Activity {
   private SpannableStringBuilder logText = new SpannableStringBuilder();
 
   private int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density + .5f); }
+  private GradientDrawable grad(int c1, int c2, int r) { GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[] {c1, c2}); g.setCornerRadius(dp(r)); return g; }
   private GradientDrawable round(int color, int r) { GradientDrawable g = new GradientDrawable(); g.setColor(color); g.setCornerRadius(dp(r)); return g; }
 
   @Override protected void onCreate(Bundle b) {
     super.onCreate(b); ScrollView outer = new ScrollView(this); outer.setBackgroundColor(BG); LinearLayout root = new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL); root.setPadding(dp(28), dp(22), dp(28), dp(22)); outer.addView(root);
     // header: logo + name
-    LinearLayout head = new LinearLayout(this); head.setGravity(Gravity.CENTER_VERTICAL); ImageView logo = new ImageView(this); logo.setImageResource(R.drawable.logo); head.addView(logo, new LinearLayout.LayoutParams(dp(92), dp(92)));
+    LinearLayout head = new LinearLayout(this); head.setGravity(Gravity.CENTER_VERTICAL); head.setBackground(grad(0xFF3A1F70, 0xFF120A26, 24)); head.setPadding(dp(18), dp(14), dp(18), dp(14)); ImageView logo = new ImageView(this); logo.setImageResource(R.drawable.logo); head.addView(logo, new LinearLayout.LayoutParams(dp(92), dp(92))); ObjectAnimator pulse = ObjectAnimator.ofPropertyValuesHolder(logo, android.animation.PropertyValuesHolder.ofFloat("scaleX", 1f, 1.08f), android.animation.PropertyValuesHolder.ofFloat("scaleY", 1f, 1.08f)); pulse.setDuration(1400); pulse.setRepeatCount(ValueAnimator.INFINITE); pulse.setRepeatMode(ValueAnimator.REVERSE); pulse.start();
     LinearLayout names = new LinearLayout(this); names.setOrientation(LinearLayout.VERTICAL); names.setPadding(dp(18), 0, 0, 0);
     TextView t = new TextView(this); t.setText("VEAPT"); t.setTextSize(46); t.setTypeface(Typeface.create("sans-serif-black", Typeface.BOLD)); t.setTextColor(GREEN); t.setLetterSpacing(0.12f); names.addView(t);
     TextView s = new TextView(this); s.setText("mod loader for TheNeverEndingWar v1.9"); s.setTextColor(DIM); s.setTextSize(15); names.addView(s); head.addView(names); root.addView(head);
@@ -36,7 +39,7 @@ public class MainActivity extends Activity {
     LinearLayout pills = new LinearLayout(this); pills.setPadding(0, dp(16), 0, dp(10)); pillLoader = pill(); pillGame = pill(); pillMod = pill(); pills.addView(pillLoader); pills.addView(pillGame); pills.addView(pillMod); root.addView(pills);
     // progress card
     LinearLayout card = new LinearLayout(this); card.setOrientation(LinearLayout.VERTICAL); card.setBackground(round(CARD, 18)); card.setPadding(dp(18), dp(14), dp(18), dp(16));
-    stepText = new TextView(this); stepText.setTextColor(TXT); stepText.setTextSize(16); stepText.setText("Ready"); card.addView(stepText);
+    stepText = new TextView(this); stepText.setTextColor(TXT); stepText.setTextSize(16); stepText.setText("Ready  -  press Check root, then Inject"); card.addView(stepText);
     track = new FrameLayout(this); track.setBackground(round(0xFF232A3F, 8)); fill = new View(this); fill.setBackground(round(GREEN, 8)); track.addView(fill, new FrameLayout.LayoutParams(0, dp(12)));
     LinearLayout.LayoutParams tl = new LinearLayout.LayoutParams(-1, dp(12)); tl.topMargin = dp(10); card.addView(track, tl); root.addView(card, new LinearLayout.LayoutParams(-1, -2));
     // buttons
@@ -62,16 +65,17 @@ public class MainActivity extends Activity {
     pillMod.setText(injected ? "VEAPT: injected" : "VEAPT: not injected"); pillMod.setTextColor(injected ? GREEN : DIM);
   }
   private Button button(String label, int color, int textColor, int size, Task task) {
-    Button b = new Button(this); b.setText(label); b.setAllCaps(false); b.setTextSize(size); b.setTextColor(textColor); b.setTypeface(Typeface.DEFAULT_BOLD); b.setBackground(round(color, 16));
+    Button b = new Button(this); b.setText(label); b.setAllCaps(false); b.setTextSize(size); b.setTextColor(textColor); b.setTypeface(Typeface.DEFAULT_BOLD); b.setBackground(grad(color, shade(color), 16));
     b.setOnClickListener(v -> { if (busy) return; busy = true; setBusy(true); new Thread(() -> { try { task.run(); } catch (Throwable e) { say("ERROR: " + e); } finally { busy = false; runOnUiThread(() -> { setBusy(false); refreshPills(); }); } }).start(); });
     buttons.add(b); return b;
   }
+  private int shade(int c) { int r = (c >> 16 & 255) * 70 / 100, g = (c >> 8 & 255) * 70 / 100, bl = (c & 255) * 70 / 100; return 0xFF000000 | r << 16 | g << 8 | bl; }
   private LinearLayout row(View... vs) { LinearLayout r = new LinearLayout(this); r.setPadding(0, dp(10), 0, 0); for (View v : vs) { LinearLayout.LayoutParams l = new LinearLayout.LayoutParams(0, dp(60), 1f); l.rightMargin = dp(6); l.leftMargin = dp(6); r.addView(v, l); } return r; }
   private void setBusy(boolean on) { for (View v : buttons) v.setAlpha(on ? 0.45f : 1f); }
   private void launch() { Intent i = getPackageManager().getLaunchIntentForPackage(Injector.PKG); if (i != null) startActivity(i); else say("ERROR: the game is not installed"); }
   interface Task { void run() throws Exception; }
 
-  private void progress(float f, int color, String label) { runOnUiThread(() -> { fill.setBackground(round(color, 8)); int w = (int) (track.getWidth() * f); FrameLayout.LayoutParams p = (FrameLayout.LayoutParams) fill.getLayoutParams(); p.width = w; fill.setLayoutParams(p); if (label != null) stepText.setText(label); }); }
+  private void progress(float f, int color, String label) { runOnUiThread(() -> { fill.setBackground(grad(color, shade(color), 8)); int w = (int) (track.getWidth() * f); FrameLayout.LayoutParams p = (FrameLayout.LayoutParams) fill.getLayoutParams(); p.width = w; fill.setLayoutParams(p); if (label != null) stepText.setText(label); }); }
   private void say(String m) {
     int color = TXT; String u = m.toUpperCase();
     if (u.startsWith("ERROR") || u.contains("NO ROOT") || u.contains("FAILED")) { color = RED; progress(1f, RED, "Stopped - see the log"); }

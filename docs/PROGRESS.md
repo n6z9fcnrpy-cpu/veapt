@@ -29,3 +29,11 @@ Kicking / anything acting on other players; unbanner / ban or fair-play bypass; 
 ## If something fails, user says one of
 NO ROOT / [n/7] step / ERROR line / NO MENU / [FAIL] stage / CRASH ON START / <mod> DOES NOTHING / CAN'T CONNECT. Log: /sdcard/Android/data/com.sef.THEWARRR/files/veapt.log
 - Loader updates install over the old one ONLY if signed with the same key: keep ~/.android/debug.keystore (never commit it).
+
+## Update 20:53 (v1.3)
+- User report: finger circles show (payload + hooks + rig OK) but the menu panel was not visible/usable. Fixes: panel now placed from rig.head (not Camera.main, which may be another camera), no-mipmap textures, SETTINGS tab was off the bottom (9 tabs) -> fixed layout.
+- In-game menu + boot screen redesigned (logo, animated border, switches, icons). Previewed on the Mac via -DHOST_PREVIEW.
+- Loader v1.3: new UI with logo, plain-English Show log (verdict / suspicion / try this, Epic reachability check).
+- Menu open = X + top (index) trigger. Pull = grip by default.
+- Fixed: second Inject duplicate zip entry.
+- Still open: game stuck on "loading into game" (cause unknown; Show log now diagnoses).
