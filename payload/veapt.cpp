@@ -122,7 +122,7 @@ static double nowSec() { timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); retur
 
 // ------------------------------------------------------------------ Unity bindings (resolved once, by name)
 static Klass K_GO, K_Obj, K_Comp, K_Tr, K_Tex, K_Mat, K_Shader, K_Rend, K_Cam, K_Time, K_Coll, K_C32, K_RB;
-static Klass K_XRDevs, K_XRDev, K_XRUsages; static Meth m_getDev, m_tryBool; static uint8_t g_usageX[32]; static bool g_xOk = false;
+static Klass K_XRDevs, K_XRDev, K_XRUsages, K_XRC, K_BtnCtl, K_Input; static Meth m_xrcLeft, m_btnPressed, m_inpKey; static bool g_xSeen[3] = {false, false, false}; static Meth m_getDev, m_tryBool; static uint8_t g_usageX[32]; static bool g_xOk = false;
 static Meth m_texCtor4;
 static Meth m_prim, m_goTr, m_goActive, m_goGetComp, m_goLayer, m_destroy, m_tget, m_pget, m_pset, m_rget, m_rset, m_sset, m_fwd, m_find,
     m_texCtor, m_texPix, m_texApply, m_matCtor, m_matTex, m_rendMat, m_shFind, m_timeU, m_camMain, m_collEn, m_rbVelSet, m_rbGrav, m_rbVelGet,
@@ -148,6 +148,8 @@ static bool resolveUnity() {
   m_getDev = method(K_XRDevs, "GetDeviceAtXRNode", 1);
   if (K_XRDev) { void* it = nullptr; Meth m; while ((m = class_get_methods(K_XRDev, &it))) if (!strcmp(method_get_name(m), "TryGetFeatureValue") && method_get_param_count(m) == 2 && strstr(type_get_name(method_get_param(m, 0)), "Boolean")) { m_tryBool = m; break; } }
   if (K_XRUsages) { Field f = class_get_field_from_name(K_XRUsages, "primaryButton"); if (f) { memset(g_usageX, 0, sizeof g_usageX); field_static_get_value(f, g_usageX); g_xOk = m_getDev && m_tryBool; } }
+  K_XRC = klass("UnityEngine.InputSystem.XR", "XRController"); K_BtnCtl = klass("UnityEngine.InputSystem.Controls", "ButtonControl"); K_Input = klass("UnityEngine", "Input");
+  m_xrcLeft = method(K_XRC, "get_leftHand", 0); m_btnPressed = method(K_BtnCtl, "get_isPressed", 0); m_inpKey = methodSig(K_Input, "GetKey", {"UnityEngine.KeyCode"});
   vlog("X button input: %s", g_xOk ? "ok" : "UNAVAILABLE (falling back to grips+triggers)");
   return K_GO && K_Tr && K_Tex && K_Mat && m_prim && m_pget && m_pset && m_texCtor && m_texPix && m_texApply && m_matCtor && m_rendMat && m_timeU && m_camMain && m_tget;
 }
@@ -163,9 +165,24 @@ static float nowU() { return unboxed<float>(call(m_timeU, nullptr, nullptr)); }
 static Obj camMain() { return call(m_camMain, nullptr, nullptr); }
 static Obj findAll(Klass k) { if (!k || !m_find) return nullptr; bool inc = false; void* a[2] = {typeObj(k), &inc}; return call(m_find, nullptr, a); }
 static Obj staticObj(Klass k, const char* field) { if (!k) return nullptr; Field f = class_get_field_from_name(k, field); if (!f) return nullptr; Obj o = nullptr; field_static_get_value(f, &o); return o; }
-static bool xHeld() {  // left controller primary button = X
+static bool xHeldXR() {  // legacy XR InputDevices
   if (!g_xOk) return false; int node = 4; void* a[1] = {&node}; Obj dev = call(m_getDev, nullptr, a); if (!dev) return false;
   bool v = false; void* b[2] = {g_usageX, &v}; Obj r = call(m_tryBool, dev, b); return r && unboxed<bool>(r) && v;
+}
+static bool xHeldLegacy() {  // old Input Manager: JoystickButton2 = X on Touch controllers
+  if (!m_inpKey) return false; int key = 332; void* a[1] = {&key}; Obj r = call(m_inpKey, nullptr, a); return r && unboxed<bool>(r);
+}
+static bool xHeldInputSystem() {  // new Input System: left controller primaryButton
+  if (!m_xrcLeft || !m_btnPressed) return false; Obj dev = call(m_xrcLeft, nullptr, nullptr); if (!dev) return false;
+  static Klass rk = nullptr; static int off = -2; static Meth getter = nullptr; Klass k = object_get_class(dev);
+  if (k != rk) { rk = k; off = -1; getter = class_get_method_from_name(k, "get_primaryButton", 0); Field f = class_get_field_from_name(k, "<primaryButton>k__BackingField"); if (f) off = field_get_offset(f); vlog("input system left controller class: %s (getter=%d field=%d)", class_get_name(k), getter != nullptr, off >= 0); }
+  Obj btn = getter ? call(getter, dev, nullptr) : (off >= 0 ? *at<Obj>(dev, off) : nullptr); if (!btn) return false;
+  Obj r = call(m_btnPressed, btn, nullptr); return r && unboxed<bool>(r);
+}
+static bool xHeld() {
+  bool a = xHeldXR(), b = xHeldLegacy(), c = xHeldInputSystem(); bool seen[3] = {a, b, c}; const char* nm[3] = {"xr-devices", "legacy-input", "input-system"};
+  for (int i = 0; i < 3; i++) if (seen[i] && !g_xSeen[i]) { g_xSeen[i] = true; vlog("X button seen via %s", nm[i]); }
+  return a || b || c;
 }
 static float callF(Obj o, Meth m) { return unboxed<float>(call(m, o, nullptr)); }
 
@@ -620,7 +637,7 @@ static Quad g_plat[2]; static bool g_platOn[2] = {false, false};
 static float btnVal(int hand /*0 R 1 L*/, int which /*0 trigger 1 grip*/) { return which == 0 ? (hand ? idxL : idxR) : (hand ? gripL : gripR); }
 static void gameplayMods() {
   Obj p = playerObj(); if (!p) return;
-  bool both = g_xOk ? (xHeld() && (idxL > .8f || idxR > .8f)) : (gripL > .8f && gripR > .8f && idxL > .8f && idxR > .8f);  // menu-open combo: never pull/platform during it
+  bool both = (xHeld() && (idxL > .8f || idxR > .8f)) || (gripL > .8f && gripR > .8f && idxL > .8f && idxR > .8f);  // menu-open combo: never pull/platform during it
   Obj hands[2] = {*at<Obj>(p, o_pl_rh), *at<Obj>(p, o_pl_lh)};
   if (C.pull && !g_open && !both) {
     V3 sum{0, 0, 0}; int n = 0;
@@ -684,7 +701,7 @@ static void tick() {
   if (C.noclip) { Obj p = playerObj(); Obj rb = p ? *at<Obj>(p, o_pl_rb) : nullptr; if (rb && !(C.pull && (idxL > .7f || idxR > .7f || gripL > .7f || gripR > .7f))) { V3 z{0, 0, 0}; void* a[1] = {&z}; call(m_rbVelSet, rb, a); } }
   gameplayMods(); espUpdate(ct);
   // open/close: X held + top (index) trigger. Falls back to both grips + both triggers if X cannot be read.
-  bool combo = g_xOk ? (xHeld() && (idxL > .8f || idxR > .8f)) : (gripL > .85f && gripR > .85f && idxL > .85f && idxR > .85f);
+  bool combo = (xHeld() && (idxL > .8f || idxR > .8f)) || (gripL > .85f && gripR > .85f && idxL > .85f && idxR > .85f);
   static bool comboWas = false; if (combo && !comboWas && nowSec() > g_comboT) { if (g_open) closeMenu(); else openMenu(); g_comboT = nowSec() + 0.6; } comboWas = combo;
   // boot screen shows once, a moment after the player is in the world
   if (!g_bootShown && g_panel.go && posOf(ct).y > 0.4f && t > 6.f) { g_bootShown = true; g_bootStart = nowSec(); g_stage[4] = 1; openMenu(); }

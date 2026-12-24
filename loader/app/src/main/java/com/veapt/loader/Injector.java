@@ -120,6 +120,7 @@ final class Injector {
       {"Game got into the world", raw.contains("first tick") ? "1" : "0"},
       {"Menu drawn", (raw.contains("frame uploaded")) ? "1" : "0"},
       {"Finger circle tracked", raw.contains("finger tip tracked") ? "1" : "0"},
+      {"X button detected (press X in-game first)", raw.contains("X button seen via") ? "1" : "0"},
       {"No crash", crashed ? "0" : "1"}};
     StringBuilder sb = new StringBuilder(); for (String[] r : q) sb.append(r[1].equals("1") ? "YES  " : "NO   ").append(r[0]).append('\n');
     if (crashed) { String c = ""; for (String l : raw.split("\n")) if (l.contains("CRASH sig=")) c = l.substring(l.indexOf("CRASH")).trim(); sb.append("\n").append(c).append('\n'); }
