@@ -189,14 +189,14 @@ static bool xHeld() {
 static float callF(Obj o, Meth m) { return unboxed<float>(call(m, o, nullptr)); }
 
 // ------------------------------------------------------------------ game classes / field offsets (names from the v1.9 dump)
-static Klass K_WarNet, K_Gun, K_Drones, K_Player, K_Rig, K_GameMenu, K_Vehicles, K_Vehicle, K_Armory, K_Remote, K_FairPlay;
+static Klass K_WarNet, K_Gun, K_Drones, K_Player, K_Rig, K_GameMenu, K_Vehicles, K_Vehicle, K_Armory, K_Remote, K_FairPlay, K_RoomMgr;
 static int o_wn_health, o_wn_dead, o_wn_max, o_gun_rounds, o_gun_chamber, o_pl_vlimit, o_pl_jspeed, o_pl_jmult, o_pl_arm, o_pl_head, o_pl_body, o_pl_rb,
     o_pl_layers, o_pl_lh, o_pl_rh, o_gm_rig, o_rig_read, o_veh_all, o_v_dead, o_v_health, o_v_max, o_rp_head, o_rig_head, o_rig_lc, o_rig_rc, o_rig_lt, o_rig_rt;
 static Meth g_rigGetL, g_rigGetR, g_rigIdxL, g_rigIdxR, g_rigTip, g_vehFloor, g_spawnMag, g_vehReset;
 static bool resolveGame() {
   K_WarNet = klass("", "WarNet"); K_Gun = klass("", "Gun"); K_Drones = klass("", "Drones"); K_Player = klass("GorillaLocomotion", "Player");
   K_Rig = klass("", "GorillaBodyRig"); K_GameMenu = klass("", "GameMenu"); K_Vehicles = klass("", "Vehicles"); K_Vehicle = klass("", "Vehicle");
-  K_Armory = klass("", "Armory"); K_Remote = klass("", "RemotePlayer"); K_FairPlay = klass("", "FairPlay");
+  K_Armory = klass("", "Armory"); K_Remote = klass("", "RemotePlayer"); K_FairPlay = klass("", "FairPlay"); K_RoomMgr = klass("", "RoomManager");
   o_wn_health = fieldOff(K_WarNet, "health"); o_wn_dead = fieldOff(K_WarNet, "dead"); o_wn_max = fieldOff(K_WarNet, "maxHealth");
   o_gun_rounds = fieldOff(K_Gun, "rounds"); o_gun_chamber = fieldOff(K_Gun, "chamber");
   o_pl_vlimit = fieldOff(K_Player, "velocityLimit"); o_pl_jspeed = fieldOff(K_Player, "maxJumpSpeed"); o_pl_jmult = fieldOff(K_Player, "jumpMultiplier");
@@ -547,14 +547,30 @@ static void placePanel() {
   vlog("panel placed at (%.2f,%.2f,%.2f) yaw=%.2f", g_pc.x, g_pc.y, g_pc.z, g_pyaw);
 }
 static bool g_wristPlacedOnce = false; static int g_wristFails = 0;
-static void followWrist() {  // wrist mode: panel hovers above and toward the head of the left hand, always facing you
+static void followWrist() {  // wrist mode: panel sits on the left wrist and rotates with it
   Obj lh = handT(1); Obj rig = localRig(); Obj head = (rig && o_rig_head >= 0) ? *at<Obj>(rig, o_rig_head) : nullptr;
   if (!lh || !alive(head)) { if (++g_wristFails == 30) vlog("wrist mode: still cannot find left hand/head (hand=%d head=%d)", lh != nullptr, alive(head)); if (!g_wristPlacedOnce) { placePanel(); } return; }
-  V3 H = posOf(lh), E = posOf(head); V3 toHead = norm(E - H); V3 target = H + toHead * 0.13f + V3{0, 0.16f, 0};
-  float k = g_wristPlacedOnce ? 0.35f : 1.f; g_pc = g_pc + (target - g_pc) * k; V3 f = g_pc - E; f.y = 0; if (len(f) < 0.05f) f = V3{0, 0, 1}; f = norm(f);
-  g_pyaw = atan2f(f.x, f.z); Q4 q = qyaw(g_pyaw); g_pn = qrot(q, V3{0, 0, -1}); g_pr = qrot(q, V3{1, 0, 0}); g_pw = 0.56f; g_ph = 0.392f;
+  V3 H = posOf(lh); Q4 hr = rotOf(lh);
+  // panel sits above the wrist, offset along the hand's up direction, facing the hand's up
+  V3 handUp = qrot(hr, V3{0, 1, 0}); V3 handFwd = qrot(hr, V3{0, 0, 1});
+  V3 target = H + handUp * 0.14f;
+  float k = g_wristPlacedOnce ? 0.35f : 1.f; g_pc = g_pc + (target - g_pc) * k;
+  // panel faces away from the palm (toward you when you look at your wrist)
+  V3 panelN = handUp; V3 panelR = norm(cross(handFwd, panelN));
+  g_pn = panelN; g_pr = panelR; g_pw = 0.56f; g_ph = 0.392f;
+  // build a rotation from the panel's right/up/normal axes
+  V3 panelUp = cross(panelN, panelR);
+  Q4 q; // from orthonormal basis: right=panelR, up=panelUp, forward=-panelN (quad faces -Z)
+  float m00 = panelR.x, m01 = panelUp.x, m02 = -panelN.x;
+  float m10 = panelR.y, m11 = panelUp.y, m12 = -panelN.y;
+  float m20 = panelR.z, m21 = panelUp.z, m22 = -panelN.z;
+  float tr = m00 + m11 + m22;
+  if (tr > 0) { float s = sqrtf(tr + 1.f) * 2.f; q = {(m21 - m12) / s, (m02 - m20) / s, (m10 - m01) / s, s / 4.f}; }
+  else if (m00 > m11 && m00 > m22) { float s = sqrtf(1.f + m00 - m11 - m22) * 2.f; q = {s / 4.f, (m01 + m10) / s, (m02 + m20) / s, (m21 - m12) / s}; }
+  else if (m11 > m22) { float s = sqrtf(1.f + m11 - m00 - m22) * 2.f; q = {(m01 + m10) / s, s / 4.f, (m12 + m21) / s, (m02 - m20) / s}; }
+  else { float s = sqrtf(1.f + m22 - m00 - m11) * 2.f; q = {(m02 + m20) / s, (m12 + m21) / s, s / 4.f, (m10 - m01) / s}; }
   setPos(g_panel.tr, g_pc); setRot(g_panel.tr, q); setScale(g_panel.tr, V3{g_pw, g_ph, 1});
-  if (!g_wristPlacedOnce) { vlog("wrist menu attached: hand=(%.2f,%.2f,%.2f) head=(%.2f,%.2f,%.2f)", H.x, H.y, H.z, E.x, E.y, E.z); g_wristPlacedOnce = true; }
+  if (!g_wristPlacedOnce) { vlog("wrist menu attached: hand=(%.2f,%.2f,%.2f)", H.x, H.y, H.z); g_wristPlacedOnce = true; }
 }
 static void setGuiZ() { if (m_glob) { float v = 8.f; void* a[2] = {str("unity_GUIZTestMode"), &v}; call(m_glob, nullptr, a); } }
 static void openMenu() { if (!g_panel.go) return; g_wristPlacedOnce = false; if (C.menuMode == 0) followWrist(); else placePanel(); goActive(g_panel.go, true); g_open = true; g_dirty = true; g_openAt = nowSec(); setGuiZ(); }
@@ -703,10 +719,15 @@ static void tick() {
   if (!g_ready) return; makeObjectsOnce(); float t = nowU(); if (t == g_lastT) return; g_lastT = t; if (g_ticks++ == 0) vlog("first tick: the game scene is live");
   Obj cm = camMain(); if (!cm) return; Obj ct = trOf(cm); if (!ct) return;
   readInput();
-  // keep FairPlay.Failed false every frame (Begin may have already set it before our patches landed)
-  static Field fp_failed_f = nullptr; static bool fp_init = false;
-  if (!fp_init && K_FairPlay) { fp_init = true; fp_failed_f = class_get_field_from_name(K_FairPlay, "<Failed>k__BackingField"); }
+  // keep FairPlay.Failed false (static) and RoomManager.Outdated false (instance) every frame
+  static Field fp_failed_f = nullptr; static int rm_outdated_off = -1; static bool ac_init = false;
+  if (!ac_init) {
+    ac_init = true;
+    if (K_FairPlay) fp_failed_f = class_get_field_from_name(K_FairPlay, "<Failed>k__BackingField");
+    rm_outdated_off = fieldOff(K_RoomMgr, "<Outdated>k__BackingField");
+  }
   if (fp_failed_f) { bool f = false; field_static_set_value(fp_failed_f, &f); }
+  if (rm_outdated_off >= 0) { Obj rm = staticObj(K_RoomMgr, "<Instance>k__BackingField"); if (rm) *at<bool>(rm, rm_outdated_off) = false; }
   if (*MODS[M_GOD].on) { Obj w = staticObj(K_WarNet, "<Instance>k__BackingField"); if (w) { *at<float>(w, o_wn_health) = *at<float>(w, o_wn_max); } }
   if (*MODS[M_AMMO].on) { static double nx = 0; if (nowSec() > nx) { nx = nowSec() + 0.5; Obj arr = findAll(K_Gun); for (int i = 0; arr && i < alen(arr); i++) { Obj g = ((Obj*)aptr(arr))[i]; if (g && *at<int>(g, o_gun_rounds) < 30) *at<int>(g, o_gun_rounds) = 30; if (g) *at<int>(g, o_gun_chamber) = 1; } } }
   applyPlayerNumbers(); applyNoclip();
@@ -809,12 +830,18 @@ static void worker() {
         for (int i = 0; i < 600 && g_ticks.load() == 0; i++) {
           bool f = false; field_static_set_value(fp_failed, &f); usleep(50000);
         }
-        vlog("FairPlay hammer done (ticks=%d)", g_ticks.load());
+        vlog("hammer done (ticks=%d)", g_ticks.load());
       }).detach();
       vlog("FairPlay.Failed cleared + hammer thread started");
     }
     vlog("FairPlay patched (update/begin/look/checks/ours/distrusted)");
   } else vlog("FairPlay class not found (no anti-cheat to patch)");
+  // RoomManager: the game's version check shows "update needed" when FairPlay trips.
+  // Patch CheckVersion to skip; Outdated is an instance field, cleared per-frame in tick().
+  if (K_RoomMgr) {
+    Patch rm_chkver; patchSet(rm_chkver, method(K_RoomMgr, "CheckVersion", 0), true, {A64_RET});
+    vlog("RoomManager.CheckVersion patched");
+  }
   // create the menu surface lazily on the main thread (first tick) is safer, but quads only need Unity calls from an attached thread:
   // we create them from the first tick instead
   for (;;) { sleep(10); installCrashHandler(); vlog("alive ticks=%d open=%d boot=%d", g_ticks.load(), (int)g_open, (int)g_bootShown); }
