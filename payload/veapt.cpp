@@ -1,0 +1,679 @@
+// VEAPT payload for TheNeverEndingWar v1.9 (Unity 6000.6.12f1, IL2CPP, arm64).
+// Loaded as a proxy for libmain.so. Everything game-specific is resolved BY NAME at runtime from the IL2CPP API.
+// Local-only: every feature changes this client; nothing is sent to or aimed at other players.
+#include <aaudio/AAudio.h>
+#include <android/log.h>
+#include <atomic>
+#include <dirent.h>
+#include <sys/stat.h>
+#include <jni.h>
+#include <math.h>
+#include <pthread.h>
+#include <stdarg.h>
+#include <sys/mman.h>
+#include <time.h>
+#include <unistd.h>
+
+#include <initializer_list>
+#include <thread>
+
+#include "font_atlas.h"
+#include "il2.h"
+
+using namespace il2;
+
+// ------------------------------------------------------------------ logging
+static char g_logpath[300];
+static FILE* g_log = nullptr;
+void vlog(const char* fmt, ...) {
+  char buf[512]; va_list ap; va_start(ap, fmt); vsnprintf(buf, sizeof buf, fmt, ap); va_end(ap);
+  __android_log_print(ANDROID_LOG_INFO, "VEAPT", "%s", buf);
+  if (!g_log && g_logpath[0]) g_log = fopen(g_logpath, "a");
+  if (g_log) { fprintf(g_log, "%s\n", buf); fflush(g_log); }
+}
+static char g_filesdir[260];
+static void initPaths() {
+  char pkg[128] = {0}; FILE* f = fopen("/proc/self/cmdline", "r");
+  if (f) { fread(pkg, 1, sizeof pkg - 1, f); fclose(f); }
+  snprintf(g_filesdir, sizeof g_filesdir, "/sdcard/Android/data/%s/files", pkg);
+  snprintf(g_logpath, sizeof g_logpath, "%s/veapt.log", g_filesdir); mkdir(g_filesdir, 0777); g_log = fopen(g_logpath, "a");
+}
+
+// ------------------------------------------------------------------ config + mod registry
+struct Cfg {
+  bool god = false, ammo = false, speed = false, jump = false, arms = false, noclip = false, platforms = false,
+       pull = false, camTimer = false, esp = false, aim = false, finger = true;
+  int pullBtn = 0;      // 0 trigger, 1 grip  (platforms use the other one)
+  int pullSpeed = 1;    // 0..2
+  int speedMult = 1;    // 0..2
+  int aimStrength = 1;  // 0..3
+  int aimCone = 1;      // 0..3
+  int pokeHand = 2;     // 0 right, 1 left, 2 both
+} C;
+static const float PULL_SPEED[3] = {3.5f, 6.5f, 11.f};
+static const float SPEED_MULT[3] = {1.5f, 2.0f, 3.0f};
+static const float AIM_STRENGTH[4] = {0.15f, 0.35f, 0.6f, 1.0f};
+static const float AIM_CONE[4] = {5.f, 10.f, 18.f, 30.f};
+
+struct Mod { const char* name; const char* desc; bool* on; void (*apply)(); bool failed; };
+static void applyAll();
+static Mod MODS[] = {
+    {"God mode", "Ignore damage and death on your client", &C.god, applyAll, false},
+    {"Infinite ammo", "Rounds do not run out", &C.ammo, applyAll, false},
+    {"Speed boost", "Higher speed limit and jump", &C.speed, applyAll, false},
+    {"Super jump", "Stronger jumps", &C.jump, applyAll, false},
+    {"Long arms", "Reach further", &C.arms, applyAll, false},
+    {"Noclip", "Pass through walls. Use with Pull to fly", &C.noclip, applyAll, false},
+    {"Platforms", "Solid platform under a hand while its button is held", &C.platforms, applyAll, false},
+    {"Pull", "Hold the button: hand pulls you where it points", &C.pull, applyAll, false},
+    {"Camera timer off", "Drone/camera timer does not run down", &C.camTimer, applyAll, false},
+    {"ESP markers", "Markers on other players (your view only)", &C.esp, applyAll, false},
+    {"Aim assist", "Nudges your gun toward targets near your aim", &C.aim, applyAll, false},
+    {"Finger circle", "Circle on the finger that clicks the menu", &C.finger, applyAll, false},
+};
+enum { M_GOD, M_AMMO, M_SPEED, M_JUMP, M_ARMS, M_NOCLIP, M_PLAT, M_PULL, M_CAM, M_ESP, M_AIM, M_FINGER, M_COUNT };
+
+static void saveCfg() {
+  char p[300]; snprintf(p, sizeof p, "%s/veapt_settings.txt", g_filesdir); FILE* f = fopen(p, "w"); if (!f) return;
+  for (int i = 0; i < M_COUNT; i++) fprintf(f, "m%d=%d\n", i, *MODS[i].on ? 1 : 0);
+  fprintf(f, "pullBtn=%d\npullSpeed=%d\nspeedMult=%d\naimStrength=%d\naimCone=%d\npokeHand=%d\n", C.pullBtn, C.pullSpeed, C.speedMult, C.aimStrength, C.aimCone, C.pokeHand);
+  fclose(f);
+}
+static void loadCfg() {
+  char p[300]; snprintf(p, sizeof p, "%s/veapt_settings.txt", g_filesdir); FILE* f = fopen(p, "r"); if (!f) return;
+  char k[64]; int v;
+  while (fscanf(f, " %63[^=]=%d", k, &v) == 2) {
+    if (k[0] == 'm' && k[1] >= '0' && k[1] <= '9') { int i = atoi(k + 1); if (i < M_COUNT) *MODS[i].on = v != 0; }
+    else if (!strcmp(k, "pullBtn")) C.pullBtn = v & 1; else if (!strcmp(k, "pullSpeed")) C.pullSpeed = v % 3;
+    else if (!strcmp(k, "speedMult")) C.speedMult = v % 3; else if (!strcmp(k, "aimStrength")) C.aimStrength = v & 3;
+    else if (!strcmp(k, "aimCone")) C.aimCone = v & 3; else if (!strcmp(k, "pokeHand")) C.pokeHand = v % 3;
+  }
+  fclose(f);
+}
+
+// ------------------------------------------------------------------ small math
+static V3 operator+(V3 a, V3 b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
+static V3 operator-(V3 a, V3 b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
+static V3 operator*(V3 a, float s) { return {a.x * s, a.y * s, a.z * s}; }
+static float dot(V3 a, V3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+static float len(V3 a) { return sqrtf(dot(a, a)); }
+static V3 norm(V3 a) { float l = len(a); return l > 1e-6f ? a * (1.f / l) : V3{0, 0, 1}; }
+static V3 cross(V3 a, V3 b) { return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; }
+static Q4 qmul(Q4 a, Q4 b) { return {a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y, a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x, a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w, a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z}; }
+static Q4 qyaw(float rad) { return {0, sinf(rad * .5f), 0, cosf(rad * .5f)}; }
+static V3 qrot(Q4 q, V3 v) { V3 u{q.x, q.y, q.z}; V3 t = cross(u, v) * 2.f; return v + t * q.w + cross(u, t); }
+static Q4 qfromto(V3 a, V3 b) {  // shortest rotation a->b (unit vectors)
+  float d = dot(a, b); if (d > 0.99999f) return {0, 0, 0, 1};
+  V3 c = cross(a, b); if (d < -0.99999f) { V3 ax = fabsf(a.x) < .9f ? V3{1, 0, 0} : V3{0, 1, 0}; c = norm(cross(a, ax)); return {c.x, c.y, c.z, 0}; }
+  Q4 q{c.x, c.y, c.z, 1.f + d}; float n = sqrtf(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w); return {q.x / n, q.y / n, q.z / n, q.w / n};
+}
+static Q4 qscale(Q4 q, float t) {  // fraction of rotation q
+  if (q.w < 0) { q = {-q.x, -q.y, -q.z, -q.w}; }
+  float ang = 2.f * acosf(fminf(1.f, q.w)); float s = sqrtf(fmaxf(0.f, 1.f - q.w * q.w));
+  if (s < 1e-5f) return {0, 0, 0, 1}; V3 ax{q.x / s, q.y / s, q.z / s}; float h = ang * t * .5f; float sh = sinf(h);
+  return {ax.x * sh, ax.y * sh, ax.z * sh, cosf(h)};
+}
+static double nowSec() { timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return ts.tv_sec + ts.tv_nsec * 1e-9; }
+
+// ------------------------------------------------------------------ Unity bindings (resolved once, by name)
+static Klass K_GO, K_Obj, K_Comp, K_Tr, K_Tex, K_Mat, K_Shader, K_Rend, K_Cam, K_Time, K_Coll, K_C32, K_RB;
+static Meth m_prim, m_goTr, m_goActive, m_goGetComp, m_goLayer, m_destroy, m_tget, m_pget, m_pset, m_rget, m_rset, m_sset, m_fwd, m_find,
+    m_texCtor, m_texPix, m_texApply, m_matCtor, m_matTex, m_rendMat, m_shFind, m_timeU, m_camMain, m_collEn, m_rbVelSet, m_rbGrav, m_rbVelGet,
+    m_glob;
+static bool resolveUnity() {
+  K_GO = klass("UnityEngine", "GameObject"); K_Obj = klass("UnityEngine", "Object"); K_Comp = klass("UnityEngine", "Component");
+  K_Tr = klass("UnityEngine", "Transform"); K_Tex = klass("UnityEngine", "Texture2D"); K_Mat = klass("UnityEngine", "Material");
+  K_Shader = klass("UnityEngine", "Shader"); K_Rend = klass("UnityEngine", "Renderer"); K_Cam = klass("UnityEngine", "Camera");
+  K_Time = klass("UnityEngine", "Time"); K_Coll = klass("UnityEngine", "Collider"); K_C32 = klass("UnityEngine", "Color32"); K_RB = klass("UnityEngine", "Rigidbody");
+  m_prim = method(K_GO, "CreatePrimitive", 1); m_goTr = method(K_GO, "get_transform", 0); m_goActive = method(K_GO, "SetActive", 1);
+  m_goGetComp = methodSig(K_GO, "GetComponent", {"System.Type"}); m_goLayer = method(K_GO, "set_layer", 1);
+  m_destroy = method(K_Obj, "Destroy", 1); m_find = methodSig(K_Obj, "FindObjectsOfType", {"System.Type", "System.Boolean"});
+  m_tget = method(K_Comp, "get_transform", 0);
+  m_pget = method(K_Tr, "get_position", 0); m_pset = method(K_Tr, "set_position", 1); m_rget = method(K_Tr, "get_rotation", 0);
+  m_rset = method(K_Tr, "set_rotation", 1); m_sset = method(K_Tr, "set_localScale", 1); m_fwd = method(K_Tr, "get_forward", 0);
+  m_texCtor = method(K_Tex, ".ctor", 2); m_texPix = methodSig(K_Tex, "SetPixels32", {"UnityEngine.Color32[]"}); m_texApply = methodSig(K_Tex, "Apply", {"System.Boolean", "System.Boolean"});
+  m_matCtor = methodSig(K_Mat, ".ctor", {"UnityEngine.Shader"}); m_matTex = method(K_Mat, "set_mainTexture", 1);
+  m_rendMat = method(K_Rend, "set_material", 1); m_shFind = method(K_Shader, "Find", 1); m_timeU = method(K_Time, "get_unscaledTime", 0);
+  m_camMain = method(K_Cam, "get_main", 0); m_collEn = method(K_Coll, "set_enabled", 1);
+  m_rbVelSet = method(K_RB, "set_linearVelocity", 1); m_rbVelGet = method(K_RB, "get_linearVelocity", 0); m_rbGrav = method(K_RB, "set_useGravity", 1);
+  m_glob = methodSig(K_Shader, "SetGlobalFloat", {"System.String", "System.Single"});
+  return K_GO && K_Tr && K_Tex && K_Mat && m_prim && m_pget && m_pset && m_texCtor && m_texPix && m_texApply && m_matCtor && m_rendMat && m_timeU && m_camMain && m_tget;
+}
+static Obj trOf(Obj comp) { return call(m_tget, comp, nullptr); }
+static V3 posOf(Obj tr) { return unboxed<V3>(call(m_pget, tr, nullptr)); }
+static Q4 rotOf(Obj tr) { return unboxed<Q4>(call(m_rget, tr, nullptr), Q4{0, 0, 0, 1}); }
+static V3 fwdOf(Obj tr) { return unboxed<V3>(call(m_fwd, tr, nullptr), V3{0, 0, 1}); }
+static void setPos(Obj tr, V3 v) { void* a[1] = {&v}; call(m_pset, tr, a); }
+static void setRot(Obj tr, Q4 q) { void* a[1] = {&q}; call(m_rset, tr, a); }
+static void setScale(Obj tr, V3 v) { void* a[1] = {&v}; call(m_sset, tr, a); }
+static void goActive(Obj go, bool on) { void* a[1] = {&on}; call(m_goActive, go, a); }
+static float nowU() { return unboxed<float>(call(m_timeU, nullptr, nullptr)); }
+static Obj camMain() { return call(m_camMain, nullptr, nullptr); }
+static Obj findAll(Klass k) { if (!k || !m_find) return nullptr; bool inc = false; void* a[2] = {typeObj(k), &inc}; return call(m_find, nullptr, a); }
+static Obj staticObj(Klass k, const char* field) { if (!k) return nullptr; Field f = class_get_field_from_name(k, field); if (!f) return nullptr; Obj o = nullptr; field_static_get_value(f, &o); return o; }
+static float callF(Obj o, Meth m) { return unboxed<float>(call(m, o, nullptr)); }
+
+// ------------------------------------------------------------------ game classes / field offsets (names from the v1.9 dump)
+static Klass K_WarNet, K_Gun, K_Drones, K_Player, K_Rig, K_GameMenu, K_Vehicles, K_Vehicle, K_Armory, K_Remote;
+static int o_wn_health, o_wn_dead, o_wn_max, o_gun_rounds, o_gun_chamber, o_pl_vlimit, o_pl_jspeed, o_pl_jmult, o_pl_arm, o_pl_head, o_pl_body, o_pl_rb,
+    o_pl_layers, o_pl_lh, o_pl_rh, o_gm_rig, o_rig_read, o_veh_all, o_v_dead, o_v_health, o_v_max, o_rp_head;
+static Meth g_rigGetL, g_rigGetR, g_rigIdxL, g_rigIdxR, g_rigTip, g_vehFloor, g_spawnMag, g_vehReset;
+static bool resolveGame() {
+  K_WarNet = klass("", "WarNet"); K_Gun = klass("", "Gun"); K_Drones = klass("", "Drones"); K_Player = klass("GorillaLocomotion", "Player");
+  K_Rig = klass("", "GorillaBodyRig"); K_GameMenu = klass("", "GameMenu"); K_Vehicles = klass("", "Vehicles"); K_Vehicle = klass("", "Vehicle");
+  K_Armory = klass("", "Armory"); K_Remote = klass("", "RemotePlayer");
+  o_wn_health = fieldOff(K_WarNet, "health"); o_wn_dead = fieldOff(K_WarNet, "dead"); o_wn_max = fieldOff(K_WarNet, "maxHealth");
+  o_gun_rounds = fieldOff(K_Gun, "rounds"); o_gun_chamber = fieldOff(K_Gun, "chamber");
+  o_pl_vlimit = fieldOff(K_Player, "velocityLimit"); o_pl_jspeed = fieldOff(K_Player, "maxJumpSpeed"); o_pl_jmult = fieldOff(K_Player, "jumpMultiplier");
+  o_pl_arm = fieldOff(K_Player, "maxArmLength"); o_pl_head = fieldOff(K_Player, "headCollider"); o_pl_body = fieldOff(K_Player, "bodyCollider");
+  o_pl_rb = fieldOff(K_Player, "playerRigidBody"); o_pl_layers = fieldOff(K_Player, "locomotionEnabledLayers");
+  o_pl_lh = fieldOff(K_Player, "leftHandTransform"); o_pl_rh = fieldOff(K_Player, "rightHandTransform");
+  o_gm_rig = fieldOff(K_GameMenu, "rig"); o_rig_read = fieldOff(K_Rig, "readControllers"); o_veh_all = fieldOff(K_Vehicles, "all");
+  o_v_dead = fieldOff(K_Vehicle, "<Dead>k__BackingField"); o_v_health = fieldOff(K_Vehicle, "<Health>k__BackingField"); o_v_max = fieldOff(K_Vehicle, "maxHealth");
+  o_rp_head = fieldOff(K_Remote, "head");
+  g_rigGetL = method(K_Rig, "get_LeftGripValue", 0); g_rigGetR = method(K_Rig, "get_RightGripValue", 0);
+  g_rigIdxL = method(K_Rig, "get_LeftIndexValue", 0); g_rigIdxR = method(K_Rig, "get_RightIndexValue", 0); g_rigTip = method(K_Rig, "FingerTip", 2);
+  g_vehFloor = method(K_Vehicles, "get_Floor", 0); g_spawnMag = method(K_Armory, "SpawnMag", 4); g_vehReset = method(K_Vehicle, "ResetHome", 0);
+  return K_WarNet && K_Gun && K_Player && K_Rig && K_GameMenu && o_wn_health >= 0 && o_pl_rb >= 0 && o_gm_rig >= 0;
+}
+
+// ------------------------------------------------------------------ code patches (ret / return true)
+struct Patch { uint32_t* fn = nullptr; uint32_t orig[2] = {0, 0}; int n = 0; bool on = false, bad = false; };
+static bool patchSet(Patch& p, Meth m, bool enable, std::initializer_list<uint32_t> ins) {
+  if (!m) { p.bad = true; return false; }
+  if (enable == p.on) return !p.bad;
+  uint32_t* fn = *(uint32_t**)m; if (!fn) { p.bad = true; return false; }
+  uintptr_t a = (uintptr_t)fn, pg = a & ~(uintptr_t)4095, span = ((a + 8 - pg) + 4095) & ~(uintptr_t)4095;
+  if (mprotect((void*)pg, span, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) {
+    if (mprotect((void*)pg, span, PROT_READ | PROT_WRITE) != 0) { vlog("mprotect failed for patch"); p.bad = true; return false; }
+  }
+  if (enable) { p.fn = fn; p.n = (int)ins.size(); for (int i = 0; i < p.n; i++) p.orig[i] = fn[i]; int i = 0; for (uint32_t w : ins) fn[i++] = w; }
+  else { for (int i = 0; i < p.n; i++) fn[i] = p.orig[i]; }
+  __builtin___clear_cache((char*)fn, (char*)fn + 8); mprotect((void*)pg, span, PROT_READ | PROT_EXEC); p.on = enable; return true;
+}
+static const uint32_t A64_RET = 0xD65F03C0, A64_MOV_W0_1 = 0x52800020;
+static Patch P_apply, P_die, P_bleed, P_take, P_spend;
+
+// ------------------------------------------------------------------ runtime state
+static bool g_ready = false;       // unity + game resolved
+static int g_stage[5] = {0};       // boot stages: 0 pending 1 ok 2 failed
+static const char* STAGE_NAME[5] = {"IL2CPP API", "Unity bindings", "Game classes", "Hooks", "Menu surface"};
+static Obj g_rig = nullptr; static double g_rigCheck = 0;
+static Obj g_player = nullptr;
+static float g_pnum[8]; static bool g_origSet = false; static int g_origLayers = 0;
+
+static Obj localRig() {
+  double t = nowSec(); if (g_rig && t - g_rigCheck < 3.0) return g_rig;
+  g_rigCheck = t; g_rig = nullptr;
+  Obj gm = staticObj(K_GameMenu, "<Instance>k__BackingField");
+  if (gm) g_rig = *at<Obj>(gm, o_gm_rig);
+  if (!g_rig) { Obj arr = findAll(K_Rig); for (int i = 0; arr && i < alen(arr); i++) { Obj r = ((Obj*)aptr(arr))[i]; if (r && *at<bool>(r, o_rig_read)) { g_rig = r; break; } } }
+  static Obj pinned = nullptr; if (g_rig && g_rig != pinned) { pin(g_rig); pinned = g_rig; } return g_rig;
+}
+static Obj playerObj() { Obj p = staticObj(K_Player, "<Instance>k__BackingField"); if (p != g_player) { g_player = p; g_origSet = false; } return g_player; }
+
+static void applyPlayerNumbers() {
+  Obj p = playerObj(); if (!p) return;
+  if (!g_origSet) { g_pnum[0] = *at<float>(p, o_pl_vlimit); g_pnum[1] = *at<float>(p, o_pl_jspeed); g_pnum[2] = *at<float>(p, o_pl_jmult); g_pnum[3] = *at<float>(p, o_pl_arm); g_origSet = true; }
+  float sm = C.speed ? SPEED_MULT[C.speedMult] : 1.f, jm = C.jump ? 1.8f : 1.f;
+  *at<float>(p, o_pl_vlimit) = g_pnum[0] * sm; *at<float>(p, o_pl_jspeed) = g_pnum[1] * sm * jm; *at<float>(p, o_pl_jmult) = g_pnum[2] * (C.speed ? 1.3f : 1.f) * jm;
+  *at<float>(p, o_pl_arm) = g_pnum[3] * (C.arms ? 1.7f : 1.f);
+}
+static void applyNoclip() {
+  Obj p = playerObj(); if (!p) return; static bool was = false;
+  Obj h = *at<Obj>(p, o_pl_head), b = *at<Obj>(p, o_pl_body), rb = *at<Obj>(p, o_pl_rb);
+  int* layers = at<int>(p, o_pl_layers);
+  if (C.noclip && !was) { g_origLayers = *layers; *layers = 0; bool f = false; void* a[1] = {&f}; if (h) call(m_collEn, h, a); if (b) call(m_collEn, b, a); if (rb) call(m_rbGrav, rb, a); was = true; }
+  if (!C.noclip && was) { *layers = g_origLayers; bool t = true; void* a[1] = {&t}; if (h) call(m_collEn, h, a); if (b) call(m_collEn, b, a); if (rb) call(m_rbGrav, rb, a); was = false; }
+}
+static void applyAll() {
+  if (!g_ready) return;
+  P_apply.bad = P_die.bad = P_bleed.bad = false;
+  bool ok = true;
+  ok &= patchSet(P_apply, method(K_WarNet, "Apply", 5), C.god, {A64_RET});
+  ok &= patchSet(P_die, method(K_WarNet, "Die", 4), C.god, {A64_RET});
+  ok &= patchSet(P_bleed, method(K_WarNet, "Bleed", 2), C.god, {A64_RET});
+  MODS[M_GOD].failed = C.god && !ok;
+  MODS[M_AMMO].failed = C.ammo && !patchSet(P_take, method(K_Gun, "TakeRound", 0), C.ammo, {A64_MOV_W0_1, A64_RET});
+  MODS[M_CAM].failed = C.camTimer && !patchSet(P_spend, method(K_Drones, "Spend", 0), C.camTimer, {A64_RET});
+  applyPlayerNumbers(); applyNoclip(); saveCfg();
+  vlog("applyAll god=%d ammo=%d speed=%d jump=%d arms=%d noclip=%d plat=%d pull=%d cam=%d esp=%d aim=%d", C.god, C.ammo, C.speed, C.jump, C.arms, C.noclip, C.platforms, C.pull, C.camTimer, C.esp, C.aim);
+}
+
+// ------------------------------------------------------------------ quads (menu, markers, platforms)
+struct Quad { Obj go = nullptr, tr = nullptr, mat = nullptr, tex = nullptr, c32 = nullptr; int w = 0, h = 0; };
+static Obj g_shader = nullptr;
+static Obj findShader() {
+  if (g_shader) return g_shader;
+  const char* names[] = {"UI/Default", "Sprites/Default", "Unlit/Transparent", "Unlit/Texture"};
+  for (auto n : names) { void* a[1] = {str(n)}; Obj s = call(m_shFind, nullptr, a); if (s) { vlog("shader: %s", n); g_shader = pin(s); return s; } }
+  vlog("no usable shader found"); return nullptr;
+}
+static Quad makeQuad(int w, int h, int primType, bool keepCollider = false) {
+  Quad q; q.w = w; q.h = h; int pt = primType; void* a[1] = {&pt}; q.go = pin(call(m_prim, nullptr, a)); if (!q.go) return q;
+  q.tr = pin(call(m_goTr, q.go, nullptr));
+  if (!keepCollider && K_Coll && m_goGetComp && m_destroy) { void* ca[1] = {typeObj(K_Coll)}; Obj c = call(m_goGetComp, q.go, ca); if (c) { void* d[1] = {c}; call(m_destroy, nullptr, d); } }
+  q.tex = nullptr;
+  Obj tex = object_new(K_Tex); int tw = w, th = h; void* ta[2] = {&tw, &th}; call(m_texCtor, tex, ta); q.tex = pin(tex);
+  Obj sh = findShader(); if (sh) { Obj m = object_new(K_Mat); void* ma[1] = {sh}; call(m_matCtor, m, ma); q.mat = pin(m); void* tt[1] = {q.tex}; call(m_matTex, q.mat, tt); }
+  if (K_Rend && q.mat) { void* ra[1] = {typeObj(K_Rend)}; Obj r = call(m_goGetComp, q.go, ra); if (r) { void* mm[1] = {q.mat}; call(m_rendMat, r, mm); } }
+  q.c32 = pin(array_new(K_C32, (uintptr_t)w * h));
+  return q;
+}
+static void uploadQuad(Quad& q, const uint32_t* px /*top-down rows*/) {
+  if (!q.tex || !q.c32) return; uint32_t* dst = (uint32_t*)aptr(q.c32);
+  for (int y = 0; y < q.h; y++) memcpy(dst + (size_t)(q.h - 1 - y) * q.w, px + (size_t)y * q.w, q.w * 4);
+  void* a[1] = {q.c32}; call(m_texPix, q.tex, a); { bool f = false; void* ap[2] = {&f, &f}; call(m_texApply, q.tex, ap); }
+}
+
+// ------------------------------------------------------------------ software rasterizer
+struct Surf {
+  int w, h; std::vector<uint32_t> px;
+  void init(int W, int H) { w = W; h = H; px.assign((size_t)W * H, 0); }
+  void clear(uint32_t c) { std::fill(px.begin(), px.end(), c); }
+};
+static inline uint32_t RGBA(int r, int g, int b, int a = 255) { return (uint32_t)r | ((uint32_t)g << 8) | ((uint32_t)b << 16) | ((uint32_t)a << 24); }
+static inline void blend(Surf& s, int x, int y, uint32_t c, int cov = 255) {
+  if (x < 0 || y < 0 || x >= s.w || y >= s.h) return;
+  int sa = ((c >> 24) & 255) * cov / 255; if (sa <= 0) return; uint32_t& d = s.px[(size_t)y * s.w + x]; int da = (d >> 24) & 255;
+  int oa = sa + da * (255 - sa) / 255; if (oa <= 0) return;
+  int r = (((c) & 255) * sa + ((d) & 255) * da * (255 - sa) / 255) / oa, g = (((c >> 8) & 255) * sa + ((d >> 8) & 255) * da * (255 - sa) / 255) / oa,
+      b = (((c >> 16) & 255) * sa + ((d >> 16) & 255) * da * (255 - sa) / 255) / oa;
+  d = RGBA(r, g, b, oa);
+}
+static void rect(Surf& s, int x, int y, int w, int h, uint32_t c) { for (int j = y; j < y + h; j++) for (int i = x; i < x + w; i++) blend(s, i, j, c); }
+static void frame(Surf& s, int x, int y, int w, int h, int t, uint32_t c) { rect(s, x, y, w, t, c); rect(s, x, y + h - t, w, t, c); rect(s, x, y, t, h, c); rect(s, x + w - t, y, t, h, c); }
+static void disc(Surf& s, float cx, float cy, float r0, float r1, uint32_t c) {  // ring between r0..r1 (r0=0 -> disc)
+  for (int y = (int)(cy - r1 - 1); y <= (int)(cy + r1 + 1); y++) for (int x = (int)(cx - r1 - 1); x <= (int)(cx + r1 + 1); x++) {
+    float d = sqrtf((x + .5f - cx) * (x + .5f - cx) + (y + .5f - cy) * (y + .5f - cy)); float cov = fminf(1.f, fmaxf(0.f, r1 - d + .5f)) * fminf(1.f, fmaxf(0.f, d - r0 + .5f));
+    if (cov > 0) blend(s, x, y, c, (int)(cov * 255));
+  }
+}
+static int textW(const char* t, float sc) { return (int)(strlen(t) * FONT_CW * sc); }
+static void text(Surf& s, int x, int y, const char* t, float sc, uint32_t c) {
+  for (int k = 0; t[k]; k++) {
+    int ch = (unsigned char)t[k] - 32; if (ch < 0 || ch >= FONT_N) ch = '?' - 32; int gx = ch * FONT_CW;
+    int dw = (int)(FONT_CW * sc + .5f), dh = (int)(FONT_CH * sc + .5f);
+    for (int j = 0; j < dh; j++) for (int i = 0; i < dw; i++) {
+      int sx = (int)(i / sc), sy = (int)(j / sc); if (sx >= FONT_CW || sy >= FONT_CH) continue;
+      int cov = FONT_ATLAS[sy * (FONT_CW * FONT_N) + gx + sx]; if (cov > 8) blend(s, x + (int)(k * FONT_CW * sc) + i, y + j, c, cov);
+    }
+  }
+}
+
+
+// ------------------------------------------------------------------ soundboard (local playback only, WAV PCM16)
+struct Clip { std::string name; std::vector<int16_t> pcm; int ch = 2; int rate = 48000; };
+struct Voice { const Clip* c = nullptr; double pos = 0; double step = 1; };
+static std::vector<Clip*> g_clips; static Voice g_voices[8]; static std::atomic_flag g_vlock = ATOMIC_FLAG_INIT; static AAudioStream* g_stream = nullptr; static int g_outRate = 48000;
+static aaudio_data_callback_result_t audioCb(AAudioStream*, void*, void* data, int32_t frames) {
+  int16_t* o = (int16_t*)data; memset(o, 0, frames * 4); while (g_vlock.test_and_set(std::memory_order_acquire)) {}
+  for (auto& v : g_voices) { if (!v.c) continue; size_t n = v.c->pcm.size() / v.c->ch;
+    for (int i = 0; i < frames; i++) { size_t idx = (size_t)v.pos; if (idx >= n) { v.c = nullptr; break; } int l, r; if (v.c->ch == 1) l = r = v.c->pcm[idx]; else { l = v.c->pcm[idx * 2]; r = v.c->pcm[idx * 2 + 1]; }
+      int a = o[i * 2] + l, b = o[i * 2 + 1] + r; o[i * 2] = (int16_t)(a > 32767 ? 32767 : a < -32768 ? -32768 : a); o[i * 2 + 1] = (int16_t)(b > 32767 ? 32767 : b < -32768 ? -32768 : b); v.pos += v.step; } }
+  g_vlock.clear(std::memory_order_release); return AAUDIO_CALLBACK_RESULT_CONTINUE;
+}
+static bool audioStart() {
+  if (g_stream) return true; AAudioStreamBuilder* b = nullptr; if (AAudio_createStreamBuilder(&b) != AAUDIO_OK) return false;
+  AAudioStreamBuilder_setDirection(b, AAUDIO_DIRECTION_OUTPUT); AAudioStreamBuilder_setFormat(b, AAUDIO_FORMAT_PCM_I16); AAudioStreamBuilder_setChannelCount(b, 2);
+  AAudioStreamBuilder_setSampleRate(b, 48000); AAudioStreamBuilder_setPerformanceMode(b, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY); AAudioStreamBuilder_setUsage(b, AAUDIO_USAGE_GAME);
+  AAudioStreamBuilder_setDataCallback(b, audioCb, nullptr); bool ok = AAudioStreamBuilder_openStream(b, &g_stream) == AAUDIO_OK; AAudioStreamBuilder_delete(b);
+  if (!ok) { vlog("aaudio open failed"); g_stream = nullptr; return false; } g_outRate = AAudioStream_getSampleRate(g_stream); AAudioStream_requestStart(g_stream); return true;
+}
+static bool loadWav(const std::string& path, Clip& c) {
+  FILE* f = fopen(path.c_str(), "rb"); if (!f) return false; std::vector<uint8_t> d; uint8_t buf[65536]; size_t r; while ((r = fread(buf, 1, sizeof buf, f)) > 0) d.insert(d.end(), buf, buf + r); fclose(f);
+  if (d.size() < 44 || memcmp(d.data(), "RIFF", 4) || memcmp(d.data() + 8, "WAVE", 4)) return false; size_t p = 12; int fmt = 0, bits = 0;
+  while (p + 8 <= d.size()) { uint32_t sz = *(uint32_t*)&d[p + 4]; if (!memcmp(&d[p], "fmt ", 4) && p + 24 <= d.size()) { fmt = *(uint16_t*)&d[p + 8]; c.ch = *(uint16_t*)&d[p + 10]; c.rate = *(uint32_t*)&d[p + 12]; bits = *(uint16_t*)&d[p + 22]; }
+    else if (!memcmp(&d[p], "data", 4)) { if (fmt != 1 || bits != 16 || c.ch < 1 || c.ch > 2) return false; size_t n = std::min<size_t>(sz, d.size() - p - 8) / 2; c.pcm.assign((int16_t*)&d[p + 8], (int16_t*)&d[p + 8] + n); return true; } p += 8 + sz + (sz & 1); }
+  return false;
+}
+static std::string soundsDir() { return std::string(g_filesdir) + "/sounds"; }
+static void soundsScan() {
+  for (auto* c : g_clips) delete c; g_clips.clear(); while (g_vlock.test_and_set()) {} for (auto& v : g_voices) v.c = nullptr; g_vlock.clear();
+  DIR* d = opendir(soundsDir().c_str()); if (!d) { mkdir(soundsDir().c_str(), 0777); return; } std::vector<std::string> names; while (dirent* e = readdir(d)) { std::string n = e->d_name; if (n.size() > 4 && !strcasecmp(n.c_str() + n.size() - 4, ".wav")) names.push_back(n); } closedir(d);
+  std::sort(names.begin(), names.end()); for (auto& n : names) { Clip* c = new Clip(); c->name = n.substr(0, n.size() - 4); if (loadWav(soundsDir() + "/" + n, *c)) g_clips.push_back(c); else { vlog("sound skipped (need 16-bit PCM WAV): %s", n.c_str()); delete c; } }
+  vlog("soundboard: %d clips", (int)g_clips.size());
+}
+static void soundPlay(int i) {
+  if (i < 0 || i >= (int)g_clips.size() || !audioStart()) return; Clip* c = g_clips[i]; while (g_vlock.test_and_set()) {}
+  for (auto& v : g_voices) if (!v.c) { v.pos = 0; v.step = (double)c->rate / g_outRate; v.c = c; break; } g_vlock.clear();
+}
+static void soundStop() { while (g_vlock.test_and_set()) {} for (auto& v : g_voices) v.c = nullptr; g_vlock.clear(); }
+
+// ------------------------------------------------------------------ menu
+static const int SW = 800, SH = 560; static const float PANEL_W = 0.88f, PANEL_H = 0.616f;
+static Surf g_surf; static Quad g_panel, g_fingerQ[2], g_fingerQHot[2];
+static bool g_open = false, g_dirty = true, g_bootDone = false; static double g_openAt = 0, g_bootStart = 0;
+static V3 g_pc; static float g_pyaw = 0; static V3 g_pn, g_pr;   // panel centre, yaw, normal(to viewer), right
+static int g_tab = 0, g_hover = -1; static std::string g_desc = "Poke with the circled fingertip.";
+static const uint32_t COL_BG = RGBA(10, 12, 20, 238), COL_ACC = RGBA(0, 229, 255), COL_ON = RGBA(46, 230, 120), COL_OFF = RGBA(90, 98, 120),
+                      COL_TXT = RGBA(225, 232, 245), COL_DIM = RGBA(130, 140, 165), COL_BAD = RGBA(255, 80, 80), COL_ROW = RGBA(24, 28, 44, 255), COL_HOT = RGBA(0, 90, 120, 255);
+
+enum Kind { K_TOGGLE, K_BUTTON, K_CYCLE };
+enum Act { A_STOP, A_HEAL, A_HELI, A_CAR, A_HELI_HOME, A_CAR_HOME, A_MAG, A_RECENTER, A_PANIC, A_CLOSE };
+enum Cyc { Y_SPAGE, Y_PULLBTN, Y_PULLSPD, Y_SPEEDM, Y_AIMSTR, Y_AIMCONE, Y_POKE };
+struct Item { const char* label; const char* desc; Kind kind; int id; };
+struct Tab { const char* name; std::vector<Item> items; };
+static std::vector<Tab> g_tabs = {
+    {"COMBAT", {{"God mode", "Ignore damage and death on your client", K_TOGGLE, M_GOD}, {"Infinite ammo", "Rounds do not run out", K_TOGGLE, M_AMMO}, {"Heal now", "Refill your health", K_BUTTON, A_HEAL}, {"Spawn magazine", "Magazine in front of you", K_BUTTON, A_MAG}}},
+    {"MOVE", {{"Speed boost", "Higher speed limit and jump", K_TOGGLE, M_SPEED}, {"Speed amount", "x1.5 / x2 / x3", K_CYCLE, Y_SPEEDM}, {"Super jump", "Stronger jumps", K_TOGGLE, M_JUMP}, {"Long arms", "Reach further", K_TOGGLE, M_ARMS}, {"Noclip", "Walk through walls. Pair with Pull", K_TOGGLE, M_NOCLIP}}},
+    {"PULL", {{"Pull", "Hold button: pulled where your hand points", K_TOGGLE, M_PULL}, {"Pull button", "Trigger or Grip (platforms use the other)", K_CYCLE, Y_PULLBTN}, {"Pull speed", "Slow / medium / fast", K_CYCLE, Y_PULLSPD}, {"Platforms", "Solid platform under a hand while held", K_TOGGLE, M_PLAT}}},
+    {"SPAWN", {{"Spawn heli", "Bring the helicopter to you", K_BUTTON, A_HELI}, {"Spawn car", "Bring the jeep to you", K_BUTTON, A_CAR}, {"Heli home", "Send helicopter back", K_BUTTON, A_HELI_HOME}, {"Car home", "Send jeep back", K_BUTTON, A_CAR_HOME}}},
+    {"VISUAL", {{"ESP markers", "Markers on other players (your view)", K_TOGGLE, M_ESP}, {"Finger circle", "Circle on the clicking finger", K_TOGGLE, M_FINGER}, {"Camera timer off", "Drone/camera timer stops", K_TOGGLE, M_CAM}}},
+    {"AIM", {{"Aim assist", "Nudges your gun toward targets near aim", K_TOGGLE, M_AIM}, {"Strength", "How hard it nudges", K_CYCLE, Y_AIMSTR}, {"Cone", "How close to your aim a target must be", K_CYCLE, Y_AIMCONE}}},
+    {"SOUNDS", {}},
+    {"CURRENT", {}},
+    {"SETTINGS", {{"Poke hand", "Which hand clicks the menu", K_CYCLE, Y_POKE}, {"Re-center", "Move the menu in front of you", K_BUTTON, A_RECENTER}, {"All mods off", "Panic button", K_BUTTON, A_PANIC}, {"Close menu", "Hide VEAPT", K_BUTTON, A_CLOSE}}},
+};
+
+static int g_spage = 0; static std::vector<std::string> g_sname;
+static void soundsRebuild() {
+  for (auto& t : g_tabs) if (!strcmp(t.name, "SOUNDS")) {
+    t.items.clear(); int n = (int)g_clips.size(), pages = std::max(1, (n + 2) / 3); if (g_spage >= pages) g_spage = 0; g_sname.clear(); g_sname.reserve(8);
+    for (int k = 0; k < 3; k++) { int i = g_spage * 3 + k; if (i >= n) break; std::string nm = g_clips[i]->name; if (nm.size() > 24) nm.resize(24); g_sname.push_back(nm); t.items.push_back({g_sname.back().c_str(), "Plays on your headset only", K_BUTTON, 100 + i}); }
+    if (n == 0) t.items.push_back({"No sounds found", "Add .wav files with the VEAPT loader (Sounds button)", K_BUTTON, A_STOP});
+    t.items.push_back({"Page", "Next page of sounds", K_CYCLE, Y_SPAGE}); t.items.push_back({"Stop all", "Stop every sound", K_BUTTON, A_STOP});
+  }
+}
+static const char* cycText(int id, char* b, size_t n) {
+  switch (id) {
+    case Y_SPAGE: snprintf(b, n, "%d/%d", g_spage + 1, std::max(1, ((int)g_clips.size() + 2) / 3)); return b;
+    case Y_PULLBTN: return C.pullBtn ? "GRIP" : "TRIGGER";
+    case Y_PULLSPD: { const char* t[] = {"SLOW", "MEDIUM", "FAST"}; return t[C.pullSpeed]; }
+    case Y_SPEEDM: snprintf(b, n, "x%.1f", SPEED_MULT[C.speedMult]); return b;
+    case Y_AIMSTR: snprintf(b, n, "%d%%", (int)(AIM_STRENGTH[C.aimStrength] * 100)); return b;
+    case Y_AIMCONE: snprintf(b, n, "%d deg", (int)AIM_CONE[C.aimCone]); return b;
+    case Y_POKE: { const char* t[] = {"RIGHT", "LEFT", "BOTH"}; return t[C.pokeHand]; }
+  } return "";
+}
+static void cycle(int id) {
+  switch (id) { case Y_SPAGE: g_spage++; soundsRebuild(); break; case Y_PULLBTN: C.pullBtn ^= 1; break; case Y_PULLSPD: C.pullSpeed = (C.pullSpeed + 1) % 3; break; case Y_SPEEDM: C.speedMult = (C.speedMult + 1) % 3; break;
+    case Y_AIMSTR: C.aimStrength = (C.aimStrength + 1) & 3; break; case Y_AIMCONE: C.aimCone = (C.aimCone + 1) & 3; break; case Y_POKE: C.pokeHand = (C.pokeHand + 1) % 3; break; }
+  applyAll();
+}
+// layout
+static const int TAB_X = 16, TAB_W = 164, TAB_Y = 84, TAB_H = 50, TAB_G = 8, ROW_X = 200, ROW_W = 584, ROW_Y = 84, ROW_H = 62, ROW_G = 10;
+static std::vector<int> currentOn() { std::vector<int> v; for (int i = 0; i < M_COUNT; i++) if (*MODS[i].on) v.push_back(i); return v; }
+
+static void drawBoot(Surf& s, double t) {
+  s.clear(RGBA(2, 4, 8, 255));
+  static const char* G = "!@#$%^&*()_+-={}[]|\\:\";'<>?,./~`";
+  int gl = (int)strlen(G);
+  for (int col = 0; col < SW / 20; col++) {
+    float sp = 60.f + (col * 37 % 90); float head = fmodf((float)t * sp + col * 53.f, SH + 300.f) - 100.f;
+    for (int k = 0; k < 14; k++) {
+      int y = (int)(head - k * 22); if (y < -22 || y > SH) continue; unsigned hsh = (unsigned)(col * 7919 + (y / 22) * 104729 + (int)(t * 6) * (k == 0 ? 13 : 0));
+      char ch[2] = {G[hsh % gl], 0}; int a = k == 0 ? 255 : (int)(200 * (1.f - k / 14.f));
+      text(s, col * 20, y, ch, 1.1f, k == 0 ? RGBA(210, 255, 255, a) : RGBA(0, 200, 230, a));
+    }
+  }
+  rect(s, 120, 170, 560, 200, RGBA(2, 4, 8, 215)); frame(s, 120, 170, 560, 200, 2, COL_ACC);
+  const char* name = "VEAPT"; int shown = (int)fminf(5.f, fmaxf(0.f, (float)((t - 0.8) / 0.32)));
+  float sc = 8.f; int tw = (int)(5 * FONT_CW * sc); int x0 = (SW - tw) / 2;
+  for (int i = 0; i < shown; i++) { char c[2] = {name[i], 0}; text(s, x0 + (int)(i * FONT_CW * sc) + 3, 190 + 3, c, sc, RGBA(0, 90, 110)); text(s, x0 + (int)(i * FONT_CW * sc), 190, c, sc, COL_ACC); }
+  int ok = 0; for (int i = 0; i < 5; i++) ok += g_stage[i] == 1;
+  rect(s, 160, 340, 480, 10, RGBA(20, 26, 40)); rect(s, 160, 340, 480 * ok / 5, 10, COL_ACC);
+  for (int i = 0; i < 5; i++) { char b[80]; snprintf(b, sizeof b, "%s %s", g_stage[i] == 1 ? "[ok]" : g_stage[i] == 2 ? "[FAIL]" : "[..]", STAGE_NAME[i]);
+    // stages are listed under the bar in two rows
+    text(s, 40 + (i % 3) * 250, 400 + (i / 3) * 24, b, 1.2f, g_stage[i] == 2 ? COL_BAD : g_stage[i] == 1 ? COL_ON : COL_DIM); }
+}
+static void drawMenu(Surf& s) {
+  s.clear(COL_BG); frame(s, 0, 0, SW, SH, 3, COL_ACC);
+  text(s, 24, 10, "VEAPT", 3.0f, COL_ACC); text(s, 24 + 5 * 30 + 24, 30, "TheNeverEndingWar v1.9", 1.2f, COL_DIM);
+  rect(s, 724, 12, 60, 46, g_hover == 900 ? COL_BAD : COL_ROW); text(s, 744, 18, "X", 2.0f, COL_TXT);
+  for (int i = 0; i < (int)g_tabs.size(); i++) {
+    int y = TAB_Y + i * (TAB_H + TAB_G); bool sel = i == g_tab; rect(s, TAB_X, y, TAB_W, TAB_H, sel ? COL_HOT : (g_hover == 800 + i ? RGBA(30, 50, 70) : COL_ROW));
+    if (sel) rect(s, TAB_X, y, 5, TAB_H, COL_ACC); text(s, TAB_X + 18, y + 12, g_tabs[i].name, 1.5f, sel ? COL_TXT : COL_DIM);
+  }
+  Tab& tb = g_tabs[g_tab];
+  if (!strcmp(tb.name, "CURRENT")) {
+    auto on = currentOn(); char hdr[64]; snprintf(hdr, sizeof hdr, "Mods that are ON: %d", (int)on.size()); text(s, ROW_X, ROW_Y, hdr, 1.6f, COL_ACC);
+    if (on.empty()) text(s, ROW_X, ROW_Y + 50, "none - open another tab to turn mods on", 1.3f, COL_DIM);
+    for (int k = 0; k < (int)on.size() && k < 8; k++) { int col = k / 4, row = k % 4; int x = ROW_X + col * 296, y = ROW_Y + 44 + row * 70; bool hv = g_hover == 700 + on[k];
+      rect(s, x, y, 284, 60, hv ? COL_HOT : COL_ROW); rect(s, x, y, 5, 60, MODS[on[k]].failed ? COL_BAD : COL_ON);
+      text(s, x + 16, y + 8, MODS[on[k]].name, 1.4f, COL_TXT); text(s, x + 16, y + 34, MODS[on[k]].failed ? "FAILED - not active" : "ON  (poke to turn off)", 1.0f, MODS[on[k]].failed ? COL_BAD : COL_ON); }
+  } else {
+    for (int i = 0; i < (int)tb.items.size() && i < 5; i++) {
+      Item& it = tb.items[i]; int y = ROW_Y + i * (ROW_H + ROW_G); bool hv = g_hover == i; rect(s, ROW_X, y, ROW_W, ROW_H, hv ? COL_HOT : COL_ROW);
+      text(s, ROW_X + 18, y + 17, it.label, 1.6f, COL_TXT); char b[32] = ""; const char* r = ""; uint32_t rc = COL_DIM;
+      if (it.kind == K_TOGGLE) { bool on = *MODS[it.id].on; r = MODS[it.id].failed ? "FAILED" : on ? "ON" : "OFF"; rc = MODS[it.id].failed ? COL_BAD : on ? COL_ON : COL_OFF; }
+      else if (it.kind == K_CYCLE) { r = cycText(it.id, b, sizeof b); rc = COL_ACC; } else { r = "PRESS"; rc = COL_ACC; }
+      int tw2 = textW(r, 1.6f); rect(s, ROW_X + ROW_W - tw2 - 36, y + 10, tw2 + 24, 42, RGBA(0, 0, 0, 120)); text(s, ROW_X + ROW_W - tw2 - 24, y + 17, r, 1.6f, rc);
+    }
+  }
+  rect(s, 16, 500, 768, 48, RGBA(0, 0, 0, 110)); text(s, 28, 512, g_desc.c_str(), 1.2f, COL_DIM);
+}
+
+// panel pose: world-locked in front of the head at open time
+static void placePanel() {
+  Obj cm = camMain(); if (!cm) return; Obj ct = trOf(cm); V3 c = posOf(ct); V3 f = fwdOf(ct); f.y = 0; f = norm(f);
+  g_pyaw = atan2f(f.x, f.z); g_pc = c + f * 0.85f; g_pc.y = c.y - 0.04f; Q4 q = qyaw(g_pyaw);
+  g_pn = qrot(q, V3{0, 0, -1}); g_pr = qrot(q, V3{1, 0, 0});
+  setPos(g_panel.tr, g_pc); setRot(g_panel.tr, q); setScale(g_panel.tr, V3{PANEL_W, PANEL_H, 1});
+}
+static void setGuiZ() { if (m_glob) { float v = 8.f; void* a[2] = {str("unity_GUIZTestMode"), &v}; call(m_glob, nullptr, a); } }
+static void openMenu() { if (!g_panel.go) return; placePanel(); goActive(g_panel.go, true); g_open = true; g_dirty = true; g_openAt = nowSec(); setGuiZ(); }
+static void closeMenu() { if (g_panel.go) goActive(g_panel.go, false); g_open = false; for (int i = 0; i < 2; i++) { if (g_fingerQ[i].go) goActive(g_fingerQ[i].go, false); if (g_fingerQHot[i].go) goActive(g_fingerQHot[i].go, false); } }
+
+// ------------------------------------------------------------------ actions (spawners etc.)
+static void actHeal() { Obj w = staticObj(K_WarNet, "<Instance>k__BackingField"); if (!w) return; *at<float>(w, o_wn_health) = *at<float>(w, o_wn_max); }
+static void actVehicle(const char* cls, bool home) {
+  Obj vs = staticObj(K_Vehicles, "<Instance>k__BackingField"); if (!vs) { g_desc = "No vehicles in this map"; return; }
+  Obj arr = *at<Obj>(vs, o_veh_all); Obj cm = camMain(); if (!cm) return; Obj ct = trOf(cm); V3 c = posOf(ct); V3 f = fwdOf(ct); f.y = 0; f = norm(f);
+  float floorY = g_vehFloor ? unboxed<float>(call(g_vehFloor, nullptr, nullptr)) : c.y - 1.6f;
+  for (int i = 0; arr && i < alen(arr); i++) {
+    Obj v = ((Obj*)aptr(arr))[i]; if (!v || strcmp(class_get_name(object_get_class(v)), cls)) continue;
+    if (*at<bool>(v, o_v_dead) && g_vehReset) call(g_vehReset, v, nullptr);
+    if (home) { if (g_vehReset) call(g_vehReset, v, nullptr); g_desc = std::string(cls) + " sent home"; return; }
+    *at<bool>(v, o_v_dead) = false; *at<float>(v, o_v_health) = *at<float>(v, o_v_max);
+    Obj tr = trOf(v); float dist = !strcmp(cls, "Chopper") ? 7.f : 5.f; V3 p = c + f * dist; p.y = floorY + (!strcmp(cls, "Chopper") ? 1.2f : 0.6f);
+    setPos(tr, p); setRot(tr, qyaw(atan2f(f.x, f.z) + 3.14159f)); g_desc = std::string(cls) + " brought to you";
+    vlog("spawn %s at %.2f %.2f %.2f", cls, p.x, p.y, p.z); return;
+  }
+  g_desc = std::string(cls) + " not found in this map";
+}
+static void actMag() {
+  Obj ar = staticObj(K_Armory, "<Instance>k__BackingField"); if (!ar || !g_spawnMag) { g_desc = "No armory in this map"; return; }
+  Obj cm = camMain(); Obj ct = trOf(cm); V3 p = posOf(ct) + fwdOf(ct) * 0.5f; Q4 q = {0, 0, 0, 1}; int type = 0, rounds = 30; void* a[4] = {&type, &p, &q, &rounds}; call(g_spawnMag, ar, a);
+}
+static void doAction(int a) {
+  if (a >= 100) { soundPlay(a - 100); g_dirty = true; return; }
+  switch (a) {
+    case A_STOP: soundStop(); break;
+    case A_HEAL: actHeal(); break; case A_HELI: actVehicle("Chopper", false); break; case A_CAR: actVehicle("Jeep", false); break;
+    case A_HELI_HOME: actVehicle("Chopper", true); break; case A_CAR_HOME: actVehicle("Jeep", true); break; case A_MAG: actMag(); break;
+    case A_RECENTER: placePanel(); break; case A_CLOSE: closeMenu(); break;
+    case A_PANIC: for (int i = 0; i < M_COUNT; i++) if (i != M_FINGER) *MODS[i].on = false; applyAll(); g_desc = "All mods off"; break;
+  }
+  g_dirty = true;
+}
+
+// ------------------------------------------------------------------ input + poke
+static float gripL, gripR, idxL, idxR;
+static void readInput() {
+  Obj r = localRig(); if (!r) return; gripL = callF(r, g_rigGetL); gripR = callF(r, g_rigGetR); idxL = callF(r, g_rigIdxL); idxR = callF(r, g_rigIdxR);
+}
+static bool fingerTip(bool left, V3& out) {
+  Obj r = localRig(); if (!r || !g_rigTip) return false; V3 t{0, 0, 0}; void* a[2] = {&left, &t}; Obj res = call(g_rigTip, r, a);
+  if (!res || !unboxed<bool>(res)) return false; out = t; return true;
+}
+static int hitTest(float px, float py) {  // returns hover id: <100 item, 700+ mod, 800+ tab, 900 close
+  if (px >= 724 && px <= 784 && py >= 12 && py <= 58) return 900;
+  for (int i = 0; i < (int)g_tabs.size(); i++) { int y = TAB_Y + i * (TAB_H + TAB_G); if (px >= TAB_X && px <= TAB_X + TAB_W && py >= y && py <= y + TAB_H) return 800 + i; }
+  Tab& tb = g_tabs[g_tab];
+  if (!strcmp(tb.name, "CURRENT")) { auto on = currentOn(); for (int k = 0; k < (int)on.size() && k < 8; k++) { int col = k / 4, row = k % 4; int x = ROW_X + col * 296, y = ROW_Y + 44 + row * 70; if (px >= x && px <= x + 284 && py >= y && py <= y + 60) return 700 + on[k]; } return -1; }
+  for (int i = 0; i < (int)tb.items.size() && i < 5; i++) { int y = ROW_Y + i * (ROW_H + ROW_G); if (px >= ROW_X && px <= ROW_X + ROW_W && py >= y && py <= y + ROW_H) return i; }
+  return -1;
+}
+static void clickId(int id) {
+  if (id == 900) { closeMenu(); return; }
+  if (id >= 800) { g_tab = id - 800; g_desc = g_tabs[g_tab].name; if (!strcmp(g_tabs[g_tab].name, "SOUNDS")) { soundsScan(); soundsRebuild(); } g_dirty = true; return; }
+  if (id >= 700) { *MODS[id - 700].on = false; applyAll(); g_dirty = true; return; }
+  if (id < 0) return; Item& it = g_tabs[g_tab].items[id]; g_desc = it.desc;
+  if (it.kind == K_TOGGLE) { *MODS[it.id].on = !*MODS[it.id].on; applyAll(); } else if (it.kind == K_CYCLE) cycle(it.id); else doAction(it.id);
+  g_dirty = true;
+}
+static bool g_tipDown[2] = {false, false}; static double g_nextClick = 0;
+static Quad g_ringQ[2], g_ringHotQ[2];
+static void buildRingTex(Quad& q, uint32_t col) { Surf s; s.init(q.w, q.h); disc(s, q.w / 2.f, q.h / 2.f, q.w * 0.30f, q.w * 0.45f, col); disc(s, q.w / 2.f, q.h / 2.f, 0, q.w * 0.07f, col); uploadQuad(q, s.px.data()); }
+static void updatePoke(Obj camT) {
+  bool anyTip[2] = {false, false}; int newHover = -1;
+  for (int h = 0; h < 2; h++) {  // h: 0 right, 1 left
+    bool allowed = C.pokeHand == 2 || C.pokeHand == h; V3 tip; bool have = allowed && fingerTip(h == 1, tip);
+    if (!have) { if (g_ringQ[h].go) { goActive(g_ringQ[h].go, false); goActive(g_ringHotQ[h].go, false); } g_tipDown[h] = false; continue; }
+    V3 rel = tip - g_pc; float depth = dot(rel, g_pn), lx = dot(rel, g_pr), ly = rel.y; float px = (lx / PANEL_W + .5f) * SW, py = (.5f - ly / PANEL_H) * SH;
+    bool near = depth < 0.07f && depth > -0.07f && px >= 0 && px < SW && py >= 0 && py < SH; bool down = near && depth < 0.015f;
+    int hv = near ? hitTest(px, py) : -1; if (hv >= 0) newHover = hv;
+    if (down && !g_tipDown[h] && hv != -999 && nowSec() > g_nextClick) { clickId(hv); g_nextClick = nowSec() + 0.30; }
+    g_tipDown[h] = down; anyTip[h] = true;
+    if (C.finger && g_ringQ[h].go) {  // finger circle follows the tip, faces the camera
+      Q4 cr = rotOf(camT); Quad& on = down ? g_ringHotQ[h] : g_ringQ[h]; Quad& off = down ? g_ringQ[h] : g_ringHotQ[h];
+      goActive(off.go, false); goActive(on.go, true); setPos(on.tr, tip); setRot(on.tr, cr); float sc = down ? 0.022f : 0.032f; setScale(on.tr, V3{sc, sc, 1});
+    } else if (g_ringQ[h].go) { goActive(g_ringQ[h].go, false); goActive(g_ringHotQ[h].go, false); }
+  }
+  if (newHover != g_hover) { g_hover = newHover; g_dirty = true; if (newHover >= 0 && newHover < 100) g_desc = g_tabs[g_tab].items[newHover].desc; else if (newHover >= 700 && newHover < 800) g_desc = MODS[newHover - 700].desc; }
+}
+
+// ------------------------------------------------------------------ gameplay mods per frame
+static Quad g_plat[2]; static bool g_platOn[2] = {false, false};
+static float btnVal(int hand /*0 R 1 L*/, int which /*0 trigger 1 grip*/) { return which == 0 ? (hand ? idxL : idxR) : (hand ? gripL : gripR); }
+static void gameplayMods() {
+  Obj p = playerObj(); if (!p) return;
+  bool both = (gripL > .8f && gripR > .8f && idxL > .8f && idxR > .8f);  // menu-open combo: never pull/platform during it
+  Obj hands[2] = {*at<Obj>(p, o_pl_rh), *at<Obj>(p, o_pl_lh)};
+  if (C.pull && !g_open && !both) {
+    V3 sum{0, 0, 0}; int n = 0;
+    for (int h = 0; h < 2; h++) if (hands[h] && btnVal(h, C.pullBtn) > 0.7f) { sum = sum + fwdOf(hands[h]); n++; }
+    Obj rb = *at<Obj>(p, o_pl_rb); if (n && rb) { V3 v = norm(sum) * PULL_SPEED[C.pullSpeed]; void* a[1] = {&v}; call(m_rbVelSet, rb, a); }
+  }
+  if (C.noclip) { Obj rb = *at<Obj>(p, o_pl_rb); (void)rb; }
+  for (int h = 0; h < 2; h++) {
+    bool want = C.platforms && !g_open && !both && hands[h] && btnVal(h, C.pullBtn ^ 1) > 0.7f;
+    if (want && !g_platOn[h]) {
+      if (!g_plat[h].go) { g_plat[h] = makeQuad(4, 4, 3 /*Cube*/, true); if (g_plat[h].go) { uint32_t px[16]; for (auto& v : px) v = RGBA(0, 229, 255, 255); uploadQuad(g_plat[h], px); }
+        if (g_plat[h].go && m_goLayer) { int mask = *at<int>(p, o_pl_layers ); if (C.noclip) mask = g_origLayers; int layer = 0; for (int b = 0; b < 32; b++) if (mask & (1 << b)) { layer = b; break; } void* la[1] = {&layer}; call(m_goLayer, g_plat[h].go, la); }
+      }
+      if (g_plat[h].go) { V3 hp = posOf(hands[h]); hp.y -= 0.04f; setPos(g_plat[h].tr, hp); setRot(g_plat[h].tr, qyaw(0)); setScale(g_plat[h].tr, V3{0.45f, 0.03f, 0.45f}); goActive(g_plat[h].go, true); }
+      g_platOn[h] = true;
+    }
+    if (!want && g_platOn[h]) { if (g_plat[h].go) goActive(g_plat[h].go, false); g_platOn[h] = false; }
+  }
+}
+
+// ESP markers
+static Quad g_esp[16]; static std::vector<Obj> g_remotes; static double g_remoteAt = 0; static uint32_t g_remH = 0;
+static void refreshRemotes() {
+  double t = nowSec(); if (t - g_remoteAt <= 0.5) return; g_remoteAt = t; g_remotes.clear(); Obj arr = findAll(K_Remote); uint32_t h = pinH(arr); if (g_remH) gchandle_free(g_remH); g_remH = h;
+  for (int i = 0; arr && i < alen(arr) && i < 16; i++) { Obj r = ((Obj*)aptr(arr))[i]; if (r) g_remotes.push_back(r); }
+}
+static void espUpdate(Obj camT) {
+  if (C.esp || C.aim) refreshRemotes();
+  if (!C.esp) { for (auto& q : g_esp) if (q.go) goActive(q.go, false); return; }
+  V3 cp = posOf(camT); Q4 cr = rotOf(camT);
+  for (int i = 0; i < 16; i++) {
+    bool use = i < (int)g_remotes.size() && g_remotes[i] && o_rp_head >= 0; Obj head = use ? *at<Obj>(g_remotes[i], o_rp_head) : nullptr;
+    if (!head) { if (g_esp[i].go) goActive(g_esp[i].go, false); continue; }
+    if (!g_esp[i].go) { g_esp[i] = makeQuad(64, 64, 5); if (g_esp[i].go) { Surf s; s.init(64, 64); frame(s, 6, 6, 52, 52, 4, RGBA(255, 60, 60, 255)); disc(s, 32, 32, 0, 5, RGBA(255, 60, 60, 255)); uploadQuad(g_esp[i], s.px.data()); } }
+    if (!g_esp[i].go) continue; V3 hp = posOf(head); float d = len(hp - cp); float sc = fminf(3.f, fmaxf(0.55f, d * 0.10f));
+    setPos(g_esp[i].tr, hp); setRot(g_esp[i].tr, cr); setScale(g_esp[i].tr, V3{sc, sc, 1}); goActive(g_esp[i].go, true);
+  }
+}
+
+// aim assist: runs before each Gun.Update; nudges the gun held by a hand whose index finger is pressed
+static void aimPre(void* gun) {
+  if (!C.aim || !g_ready || g_open) return; Obj p = playerObj(); if (!p) return; Obj gt = trOf(gun); if (!gt) return;
+  V3 gp = posOf(gt); int hand = -1; float best = 0.35f; Obj hands[2] = {*at<Obj>(p, o_pl_rh), *at<Obj>(p, o_pl_lh)};
+  for (int h = 0; h < 2; h++) if (hands[h]) { float d = len(posOf(hands[h]) - gp); if (d < best && btnVal(h, 0) > 0.5f) { best = d; hand = h; } }
+  if (hand < 0 || g_remotes.empty()) return;
+  Q4 gr = rotOf(gt); V3 gf = qrot(gr, V3{0, 0, 1}); float cone = cosf(AIM_CONE[C.aimCone] * 3.14159f / 180.f); float bestDot = cone; V3 bestDir{0, 0, 0}; bool found = false;
+  for (Obj r : g_remotes) { if (!r || o_rp_head < 0) continue; Obj head = *at<Obj>(r, o_rp_head); if (!head) continue; V3 tp = posOf(head) - V3{0, 0.22f, 0}; V3 dir = norm(tp - gp); float d = dot(gf, dir); if (d > bestDot) { bestDot = d; bestDir = dir; found = true; } }
+  if (!found) return; Q4 q = qscale(qfromto(gf, bestDir), AIM_STRENGTH[C.aimStrength]); setRot(gt, qmul(q, gr));
+}
+
+// ------------------------------------------------------------------ per-frame tick (called from hooked game Update methods, main thread)
+static void makeObjectsOnce();
+static float g_lastT = -1; static double g_comboT = 0; static double g_nextRender = 0; static bool g_bootShown = false;
+static void tick() {
+  if (!g_ready) return; makeObjectsOnce(); float t = nowU(); if (t == g_lastT) return; g_lastT = t;
+  Obj cm = camMain(); if (!cm) return; Obj ct = trOf(cm); if (!ct) return;
+  readInput();
+  if (*MODS[M_GOD].on) { Obj w = staticObj(K_WarNet, "<Instance>k__BackingField"); if (w) { *at<float>(w, o_wn_health) = *at<float>(w, o_wn_max); } }
+  if (*MODS[M_AMMO].on) { static double nx = 0; if (nowSec() > nx) { nx = nowSec() + 0.5; Obj arr = findAll(K_Gun); for (int i = 0; arr && i < alen(arr); i++) { Obj g = ((Obj*)aptr(arr))[i]; if (g && *at<int>(g, o_gun_rounds) < 30) *at<int>(g, o_gun_rounds) = 30; if (g) *at<int>(g, o_gun_chamber) = 1; } } }
+  applyPlayerNumbers(); applyNoclip();
+  if (C.noclip) { Obj p = playerObj(); Obj rb = p ? *at<Obj>(p, o_pl_rb) : nullptr; if (rb && !(C.pull && (idxL > .7f || idxR > .7f || gripL > .7f || gripR > .7f))) { V3 z{0, 0, 0}; void* a[1] = {&z}; call(m_rbVelSet, rb, a); } }
+  gameplayMods(); espUpdate(ct);
+  // open/close combo: both grips + both triggers held 0.7 s
+  bool combo = gripL > .85f && gripR > .85f && idxL > .85f && idxR > .85f;
+  if (combo) { if (g_comboT == 0) g_comboT = nowSec(); else if (nowSec() - g_comboT > 0.7) { if (g_open) closeMenu(); else openMenu(); g_comboT = nowSec() + 1.5; } } else if (g_comboT <= nowSec()) g_comboT = 0;
+  // boot screen shows once, a moment after the player is in the world
+  if (!g_bootShown && g_panel.go && posOf(ct).y > 0.4f && t > 6.f) { g_bootShown = true; g_bootStart = nowSec(); g_stage[4] = 1; openMenu(); }
+  if (g_open) {
+    updatePoke(ct);
+    double now = nowSec(); bool booting = !g_bootDone && g_bootShown;
+    if (booting) { double bt = now - g_bootStart; if (now > g_nextRender) { drawBoot(g_surf, bt); uploadQuad(g_panel, g_surf.px.data()); g_nextRender = now + 0.05; } bool fail = false; for (int i = 0; i < 5; i++) fail |= g_stage[i] == 2; if (bt > 5.0 && !fail) { g_bootDone = true; g_dirty = true; } }
+    else if (g_dirty && now > g_nextRender) { drawMenu(g_surf); uploadQuad(g_panel, g_surf.px.data()); g_dirty = false; g_nextRender = now + 0.04; }
+  }
+}
+
+// ------------------------------------------------------------------ hooks (method pointer swap on Unity message methods)
+typedef void (*MsgFn)(void*, void*);
+static MsgFn o_wn_update = nullptr, o_rig_late = nullptr, o_gun_update = nullptr;
+static void h_wn_update(void* self, void* mi) { o_wn_update(self, mi); tick(); }
+static void h_rig_late(void* self, void* mi) { o_rig_late(self, mi); tick(); }
+static void h_gun_update(void* self, void* mi) { aimPre(self); o_gun_update(self, mi); }
+static bool hookMethod(Klass k, const char* name, void* hook, MsgFn& orig) {
+  Meth m = method(k, name, 0); if (!m) return false; void** slot = (void**)m; MsgFn o = (MsgFn)*slot; if (!o) return false; orig = o; *slot = hook; return true;
+}
+
+// ------------------------------------------------------------------ boot worker
+static void* findLib(const char* needle) {
+  FILE* f = fopen("/proc/self/maps", "r"); if (!f) return nullptr; char line[600]; char path[512] = {0};
+  while (fgets(line, sizeof line, f)) { char* p = strstr(line, needle); if (p) { char* s = strchr(line, '/'); if (s) { strncpy(path, s, sizeof path - 1); path[strcspn(path, "\n")] = 0; break; } } }
+  fclose(f); if (!path[0]) return nullptr; return dlopen(path, RTLD_NOW | RTLD_NOLOAD);
+}
+static void worker() {
+  initPaths(); vlog("=== VEAPT payload starting (pid %d) ===", getpid()); loadCfg();
+  void* h = nullptr; while (!(h = findLib("libil2cpp.so"))) usleep(250000);
+  if (!il2::init(h)) { g_stage[0] = 2; vlog("il2cpp api bind FAILED"); return; } g_stage[0] = 1; vlog("il2cpp api bound");
+  void* dom; while (!(dom = domain_get())) usleep(250000); thread_attach(dom);
+  for (int i = 0; i < 600; i++) { if (klass("", "WarNet")) break; usleep(500000); }   // wait for Assembly-CSharp
+  g_stage[1] = resolveUnity() ? 1 : 2; vlog("unity bindings %s", g_stage[1] == 1 ? "ok" : "FAILED");
+  g_stage[2] = resolveGame() ? 1 : 2; vlog("game classes %s", g_stage[2] == 1 ? "ok" : "FAILED");
+  if (g_stage[1] != 1 || g_stage[2] != 1) return;
+  g_surf.init(SW, SH);
+  g_ready = true;
+  bool hk = hookMethod(K_WarNet, "Update", (void*)h_wn_update, o_wn_update); hk |= hookMethod(K_Rig, "LateUpdate", (void*)h_rig_late, o_rig_late);
+  bool ga = hookMethod(K_Gun, "Update", (void*)h_gun_update, o_gun_update); vlog("hooks: tick=%d aim=%d", hk, ga); g_stage[3] = hk ? 1 : 2;
+  // create the menu surface lazily on the main thread (first tick) is safer, but quads only need Unity calls from an attached thread:
+  // we create them from the first tick instead
+  struct Init { static void run() {} };
+}
+
+// create unity objects on the main thread the first time we tick (hooked): wrap tick
+static bool g_objsMade = false;
+static void makeObjectsOnce() {
+  if (g_objsMade || !g_ready) return; g_objsMade = true;
+  g_panel = makeQuad(SW, SH, 5); if (!g_panel.go) { g_stage[4] = 2; vlog("panel creation FAILED"); return; }
+  goActive(g_panel.go, false);
+  for (int h = 0; h < 2; h++) {
+    g_ringQ[h] = makeQuad(64, 64, 5); g_ringHotQ[h] = makeQuad(64, 64, 5);
+    if (g_ringQ[h].go) { buildRingTex(g_ringQ[h], RGBA(255, 255, 255, 255)); goActive(g_ringQ[h].go, false); }
+    if (g_ringHotQ[h].go) { buildRingTex(g_ringHotQ[h], RGBA(46, 230, 120, 255)); goActive(g_ringHotQ[h].go, false); }
+  }
+  applyAll(); vlog("objects created");
+}
+
+// ------------------------------------------------------------------ proxy for libmain.so
+typedef jint (*OnLoadFn)(JavaVM*, void*); typedef void (*OnUnloadFn)(JavaVM*, void*);
+static void* g_orig = nullptr;
+extern "C" __attribute__((visibility("default"))) jint JNI_OnLoad(JavaVM* vm, void* reserved) {
+  Dl_info di; memset(&di, 0, sizeof di); dladdr((void*)&JNI_OnLoad, &di); std::string dir = di.dli_fname ? di.dli_fname : "";
+  size_t sl = dir.rfind('/'); dir = sl == std::string::npos ? "." : dir.substr(0, sl);
+  std::string orig = dir + "/libmain_orig.so"; g_orig = dlopen(orig.c_str(), RTLD_NOW);
+  jint rv = JNI_VERSION_1_6;
+  if (g_orig) { OnLoadFn f = (OnLoadFn)dlsym(g_orig, "JNI_OnLoad"); if (f) rv = f(vm, reserved); } else __android_log_print(ANDROID_LOG_ERROR, "VEAPT", "cannot load %s: %s", orig.c_str(), dlerror());
+  std::thread(worker).detach(); return rv;
+}
+extern "C" __attribute__((visibility("default"))) void JNI_OnUnload(JavaVM* vm, void* reserved) {
+  if (g_orig) { OnUnloadFn f = (OnUnloadFn)dlsym(g_orig, "JNI_OnUnload"); if (f) f(vm, reserved); }
+}

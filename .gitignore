@@ -1,0 +1,7 @@
+build/
+.gradle/
+loader/app/build/
+loader/local.properties
+*.key
+*.crt
+*.apk.orig

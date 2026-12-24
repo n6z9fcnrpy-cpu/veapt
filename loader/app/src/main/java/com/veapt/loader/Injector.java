@@ -1,0 +1,97 @@
+package com.veapt.loader;
+
+import android.content.Context;
+import android.content.pm.PackageManager;
+import com.android.apksig.ApkSigner;
+import org.bouncycastle.asn1.x500.X500Name;
+import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter;
+import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder;
+import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
+import java.io.*;
+import java.math.BigInteger;
+import java.security.*;
+import java.security.cert.X509Certificate;
+import java.security.spec.PKCS8EncodedKeySpec;
+import java.util.*;
+
+final class Injector {
+  static final String PKG = "com.sef.THEWARRR", DIR = "/sdcard/VEAPT", TMP = "/data/local/tmp";
+  interface Log { void say(String s); }
+  private final Context ctx; private final Log log; private String su;
+  Injector(Context c, Log l) { ctx = c; log = l; }
+
+  // ---- root ----
+  private String run(String cmd) throws IOException, InterruptedException {
+    Process p = new ProcessBuilder(su, "-c", cmd).redirectErrorStream(true).start(); StringBuilder sb = new StringBuilder();
+    try (BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream()))) { String l; while ((l = r.readLine()) != null) sb.append(l).append('\n'); }
+    int rc = p.waitFor(); if (rc != 0) throw new IOException("command failed (" + rc + "): " + cmd + "\n" + sb); return sb.toString();
+  }
+  boolean checkRoot() {
+    String[] c = {"su", "/system/bin/su", "/system/xbin/su", "/sbin/su", "/debug_ramdisk/su", "/data/local/tmp/su", "/su/bin/su"}; StringBuilder tried = new StringBuilder();
+    for (String s : c) {
+      try { Process p = new ProcessBuilder(s, "-c", "id").redirectErrorStream(true).start(); String o = new BufferedReader(new InputStreamReader(p.getInputStream())).readLine(); p.waitFor();
+        if (o != null && o.contains("uid=0")) { su = s; log.say("ROOT OK via " + s + "  (" + o + ")"); return true; } tried.append("\n  ").append(s).append(" -> ").append(o);
+      } catch (Exception e) { tried.append("\n  ").append(s).append(" -> ").append(e.getMessage()); }
+    }
+    log.say("NO ROOT. Nothing was changed.\nRoot with Singularity first (it is lost on every reboot), then press Check root again.\nTried:" + tried); return false;
+  }
+
+  // ---- signing key (generated on this headset, never leaves it) ----
+  private PrivateKey key; private X509Certificate cert;
+  private void loadKey() throws Exception {
+    File kf = new File(ctx.getFilesDir(), "veapt.key"), cf = new File(ctx.getFilesDir(), "veapt.crt");
+    if (!kf.exists()) {
+      try { run("cp " + DIR + "/veapt.key " + kf.getPath() + " && cp " + DIR + "/veapt.crt " + cf.getPath() + " && chmod 666 " + kf.getPath() + " " + cf.getPath()); } catch (Exception ignored) {}
+    }
+    if (!kf.exists()) {
+      KeyPairGenerator g = KeyPairGenerator.getInstance("RSA"); g.initialize(2048); KeyPair kp = g.generateKeyPair(); X500Name n = new X500Name("CN=VEAPT");
+      long now = System.currentTimeMillis(); X509Certificate c = new JcaX509CertificateConverter().getCertificate(new JcaX509v3CertificateBuilder(n, BigInteger.valueOf(now), new Date(now - 86400000L), new Date(now + 3650L * 86400000L), n, kp.getPublic()).build(new JcaContentSignerBuilder("SHA256withRSA").build(kp.getPrivate())));
+      try (FileOutputStream o = new FileOutputStream(kf)) { o.write(kp.getPrivate().getEncoded()); } try (FileOutputStream o = new FileOutputStream(cf)) { o.write(c.getEncoded()); }
+      try { run("mkdir -p " + DIR + " && cp " + kf.getPath() + " " + DIR + "/veapt.key && cp " + cf.getPath() + " " + DIR + "/veapt.crt"); log.say("signing key created (backup in " + DIR + ")"); } catch (Exception e) { log.say("could not back up key to " + DIR); }
+    }
+    byte[] kb = readAll(kf); key = KeyFactory.getInstance("RSA").generatePrivate(new PKCS8EncodedKeySpec(kb));
+    cert = (X509Certificate) java.security.cert.CertificateFactory.getInstance("X.509").generateCertificate(new FileInputStream(cf));
+  }
+  private static byte[] readAll(File f) throws IOException { try (FileInputStream i = new FileInputStream(f)) { ByteArrayOutputStream b = new ByteArrayOutputStream(); byte[] x = new byte[65536]; int r; while ((r = i.read(x)) > 0) b.write(x, 0, r); return b.toByteArray(); } }
+
+  // ---- inject ----
+  void inject() throws Exception {
+    if (!checkRoot()) return;
+    String src; try { src = ctx.getPackageManager().getApplicationInfo(PKG, 0).sourceDir; } catch (PackageManager.NameNotFoundException e) { log.say("TheNeverEndingWar (" + PKG + ") is not installed."); return; }
+    log.say("game apk: " + src); log.say("[1/7] backing up original apk + save data to " + DIR);
+    run("mkdir -p " + DIR + "/backup"); String uid = run("stat -c %u /data/data/" + PKG).trim();
+    run("[ -f " + DIR + "/original.apk ] || cp " + src + " " + DIR + "/original.apk");
+    run("tar -C /data/data -cf " + DIR + "/backup/data.tar " + PKG + " 2>/dev/null || cp -a /data/data/" + PKG + " " + DIR + "/backup/data_dir");
+    run("mkdir -p " + DIR + "/backup/ext && { [ -d /sdcard/Android/data/" + PKG + " ] && cp -a /sdcard/Android/data/" + PKG + " " + DIR + "/backup/ext/ || true; }");
+    run("[ -s " + DIR + "/backup/data.tar ] || [ -d " + DIR + "/backup/data_dir ]");  // refuse to uninstall without a backup
+    log.say("[2/7] reading payload"); byte[] payload; try (InputStream in = ctx.getAssets().open("libmain.so")) { ByteArrayOutputStream b = new ByteArrayOutputStream(); byte[] x = new byte[65536]; int r; while ((r = in.read(x)) > 0) b.write(x, 0, r); payload = b.toByteArray(); }
+    File work = new File(ctx.getFilesDir(), "work"); work.mkdirs(); File in = new File(work, "game.apk"), patched = new File(work, "patched.apk"), signed = new File(work, "signed.apk");
+    log.say("[3/7] copying game apk (" + new File(src).length() / 1048576 + " MB)"); run("cp " + src + " " + in.getPath() + " && chmod 666 " + in.getPath());
+    log.say("[4/7] patching (adds VEAPT payload, no files are touched on the game itself)"); ApkPatcher.patch(in, patched, payload);
+    log.say("[5/7] signing with this headset's VEAPT key"); loadKey();
+    ApkSigner.SignerConfig sc = new ApkSigner.SignerConfig.Builder("veapt", key, Collections.singletonList(cert)).build();
+    new ApkSigner.Builder(Collections.singletonList(sc)).setInputApk(patched).setOutputApk(signed).setV1SigningEnabled(false).setV2SigningEnabled(true).setV3SigningEnabled(true).setMinSdkVersion(24).build().sign();
+    log.say("[6/7] replacing the game (save data is restored afterwards)");
+    run("cp " + signed.getPath() + " " + TMP + "/veapt.apk && chmod 644 " + TMP + "/veapt.apk"); run("pm uninstall " + PKG);
+    String out = run("pm install -r -d " + TMP + "/veapt.apk"); log.say(out.trim());
+    log.say("[7/7] restoring save data");
+    String nuid = run("stat -c %u /data/data/" + PKG).trim();
+    run("[ -f " + DIR + "/backup/data.tar ] && tar -C /data/data -xf " + DIR + "/backup/data.tar || cp -a " + DIR + "/backup/data_dir/. /data/data/" + PKG + "/");
+    run("chown -R " + nuid + ":" + nuid + " /data/data/" + PKG + " && restorecon -R /data/data/" + PKG + " || true");
+    run("[ -d " + DIR + "/backup/ext/" + PKG + " ] && cp -a " + DIR + "/backup/ext/" + PKG + " /sdcard/Android/data/ || true");
+    run("rm -f " + TMP + "/veapt.apk"); log.say("DONE. Launch the game. Hold BOTH grips + BOTH triggers for 1 second to open VEAPT.\nLog: /sdcard/Android/data/" + PKG + "/files/veapt.log");
+  }
+  void sounds() throws Exception {
+    if (!checkRoot()) return; String dst = "/sdcard/Android/data/" + PKG + "/files/sounds";
+    run("mkdir -p " + DIR + "/sounds " + dst);
+    run("for f in " + DIR + "/sounds/*.wav /sdcard/Download/*.wav; do [ -f \"$f\" ] && cp \"$f\" " + dst + "/; done; chmod 666 " + dst + "/* 2>/dev/null; true");
+    String n = run("ls " + dst + "/*.wav 2>/dev/null | wc -l").trim();
+    log.say("sounds installed for the game: " + n + "\nPut 16-bit PCM .wav files in " + DIR + "/sounds (or Downloads), press Sounds again, then open the SOUNDS tab in the VEAPT menu.");
+  }
+  void restore() throws Exception {
+    if (!checkRoot()) return; if (!new File(DIR).exists() && !run("[ -f " + DIR + "/original.apk ] && echo y || echo n").contains("y")) { log.say("no original.apk backup found in " + DIR); return; }
+    log.say("restoring the original game"); run("pm uninstall " + PKG); log.say(run("cp " + DIR + "/original.apk " + TMP + "/orig.apk && chmod 644 " + TMP + "/orig.apk && pm install -r -d " + TMP + "/orig.apk").trim());
+    String nuid = run("stat -c %u /data/data/" + PKG).trim(); run("[ -f " + DIR + "/backup/data.tar ] && tar -C /data/data -xf " + DIR + "/backup/data.tar || true"); run("chown -R " + nuid + ":" + nuid + " /data/data/" + PKG + " && restorecon -R /data/data/" + PKG + " || true"); run("rm -f " + TMP + "/orig.apk");
+    log.say("DONE. Original game restored.");
+  }
+}
