@@ -144,7 +144,7 @@ static Klass K_XRDevs, K_XRDev, K_XRUsages, K_XRC, K_BtnCtl, K_Input; static Met
 static Meth m_texCtor4, m_alive;
 static Meth m_prim, m_goTr, m_goActive, m_goGetComp, m_goLayer, m_destroy, m_tget, m_pget, m_pset, m_rget, m_rset, m_sset, m_fwd, m_find,
     m_texCtor, m_texPix, m_texApply, m_matCtor, m_matTex, m_rendMat, m_shFind, m_timeU, m_camMain, m_collEn, m_rbVelSet, m_rbGrav, m_rbVelGet,
-    m_glob;
+    m_glob, m_matSetInt, m_matRQ;
 static bool resolveUnity() {
   K_GO = klass("UnityEngine", "GameObject"); K_Obj = klass("UnityEngine", "Object"); K_Comp = klass("UnityEngine", "Component");
   K_Tr = klass("UnityEngine", "Transform"); K_Tex = klass("UnityEngine", "Texture2D"); K_Mat = klass("UnityEngine", "Material");
@@ -157,7 +157,7 @@ static bool resolveUnity() {
   m_pget = method(K_Tr, "get_position", 0); m_pset = method(K_Tr, "set_position", 1); m_rget = method(K_Tr, "get_rotation", 0);
   m_rset = method(K_Tr, "set_rotation", 1); m_sset = method(K_Tr, "set_localScale", 1); m_fwd = method(K_Tr, "get_forward", 0);
   m_texCtor = method(K_Tex, ".ctor", 2); m_texCtor4 = methodSig(K_Tex, ".ctor", {"System.Int32", "System.Int32", "UnityEngine.TextureFormat", "System.Boolean"}); m_texPix = methodSig(K_Tex, "SetPixels32", {"UnityEngine.Color32[]"}); m_texApply = methodSig(K_Tex, "Apply", {"System.Boolean", "System.Boolean"});
-  m_matCtor = methodSig(K_Mat, ".ctor", {"UnityEngine.Shader"}); m_matTex = method(K_Mat, "set_mainTexture", 1);
+  m_matCtor = methodSig(K_Mat, ".ctor", {"UnityEngine.Shader"}); m_matTex = method(K_Mat, "set_mainTexture", 1); m_matSetInt = methodSig(K_Mat, "SetInt", {"System.String", "System.Int32"}); m_matRQ = method(K_Mat, "set_renderQueue", 1);
   m_rendMat = method(K_Rend, "set_material", 1); m_shFind = method(K_Shader, "Find", 1); m_timeU = method(K_Time, "get_unscaledTime", 0);
   m_camMain = method(K_Cam, "get_main", 0); m_collEn = method(K_Coll, "set_enabled", 1);
   m_rbVelSet = method(K_RB, "set_linearVelocity", 1); m_rbVelGet = method(K_RB, "get_linearVelocity", 0); m_rbGrav = method(K_RB, "set_useGravity", 1);
@@ -304,6 +304,11 @@ static void applyAll() {
 
 // ------------------------------------------------------------------ quads (menu, markers, platforms)
 struct Quad { Obj go = nullptr, tr = nullptr, mat = nullptr, tex = nullptr, c32 = nullptr; int w = 0, h = 0; };
+static void matOverlay(Obj mat) {
+  if (!mat) return;
+  if (m_matRQ) { int q = 5000; void* a[1] = {&q}; call(m_matRQ, mat, a); }
+  if (m_matSetInt) { int v = 0; void* a[2] = {str("_ZTest"), &v}; call(m_matSetInt, mat, a); }
+}
 static Obj g_shader = nullptr;
 static Obj findShader() {
   if (g_shader) return g_shader;
@@ -824,8 +829,8 @@ static void gameplayMods() {
   }
 }
 
-// ESP markers
-static Quad g_esp[16];
+// ESP markers + lines
+static Quad g_esp[16], g_espLine[16];
 static int g_espCount = 0;
 static V3 g_espPos[16] = {};
 
@@ -846,13 +851,22 @@ static void espGather() {
 
 static void espUpdate(Obj camT) {
   if (C.esp || C.aim) espGather();
-  if (!C.esp) { for (auto& q : g_esp) if (q.go) goActive(q.go, false); return; }
+  if (!C.esp) { for (int i = 0; i < 16; i++) { if (g_esp[i].go) goActive(g_esp[i].go, false); if (g_espLine[i].go) goActive(g_espLine[i].go, false); } return; }
   V3 cp = posOf(camT); Q4 cr = rotOf(camT);
+  Obj rh = handT(0); V3 hp0 = rh ? posOf(rh) : cp;
   for (int i = 0; i < 16; i++) {
-    if (i >= g_espCount) { if (g_esp[i].go) goActive(g_esp[i].go, false); continue; }
-    if (!g_esp[i].go) { g_esp[i] = makeQuad(64, 64, 5); if (g_esp[i].go) { Surf s; s.init(64, 64); frame(s, 6, 6, 52, 52, 4, RGBA(255, 60, 60, 255)); disc(s, 32, 32, 0, 5, RGBA(255, 60, 60, 255)); uploadQuad(g_esp[i], s.px.data()); } }
+    if (i >= g_espCount) { if (g_esp[i].go) goActive(g_esp[i].go, false); if (g_espLine[i].go) goActive(g_espLine[i].go, false); continue; }
+    if (!g_esp[i].go) { g_esp[i] = makeQuad(64, 64, 5); if (g_esp[i].go) { matOverlay(g_esp[i].mat); Surf s; s.init(64, 64); frame(s, 6, 6, 52, 52, 4, RGBA(255, 60, 60, 255)); disc(s, 32, 32, 0, 5, RGBA(255, 60, 60, 255)); uploadQuad(g_esp[i], s.px.data()); } }
     if (!g_esp[i].go) continue; V3 hp = g_espPos[i]; float d = len(hp - cp); float sc = fminf(3.f, fmaxf(0.55f, d * 0.10f));
     setPos(g_esp[i].tr, hp); setRot(g_esp[i].tr, cr); setScale(g_esp[i].tr, V3{sc, sc, 1}); goActive(g_esp[i].go, true);
+    if (!g_espLine[i].go) { g_espLine[i] = makeQuad(4, 4, 5); if (g_espLine[i].go) { matOverlay(g_espLine[i].mat); uint32_t px[16]; for (auto& v : px) v = RGBA(255, 60, 60, 140); uploadQuad(g_espLine[i], px); } }
+    if (g_espLine[i].go) {
+      V3 mid = {(hp0.x + hp.x) * .5f, (hp0.y + hp.y) * .5f, (hp0.z + hp.z) * .5f};
+      V3 dir = hp - hp0; float ln = len(dir);
+      setPos(g_espLine[i].tr, mid);
+      if (ln > 0.01f) { dir = norm(dir); setRot(g_espLine[i].tr, qfromto(V3{0, 0, 1}, dir)); }
+      setScale(g_espLine[i].tr, V3{0.01f, 0.01f, ln}); goActive(g_espLine[i].go, true);
+    }
   }
 }
 
@@ -908,12 +922,12 @@ static void tick() {
     }
   }
   if (*MODS[M_GOD].on) { Obj w = staticObj(K_WarNet, "<Instance>k__BackingField"); if (w) { *at<float>(w, o_wn_health) = *at<float>(w, o_wn_max); } }
-  if (*MODS[M_AMMO].on || *MODS[M_RAPID].on || *MODS[M_NORECOIL].on || *MODS[M_ROCKETS].on) { Obj arr = findAll(K_Gun); for (int i = 0; arr && i < alen(arr); i++) { Obj g = ((Obj*)aptr(arr))[i]; if (!g) continue; if (*MODS[M_AMMO].on) { *at<int>(g, o_gun_rounds) = 30; *at<int>(g, o_gun_chamber) = 1; *at<bool>(g, 0x1DC) = false; } if (*MODS[M_RAPID].on) *at<float>(g, 0x28C) = 0.f; if (*MODS[M_NORECOIL].on) { *at<float>(g, 0x54) = 0.f; *at<float>(g, 0x58) = 0.f; *at<V3>(g, 0x230) = {0, 0, 0}; } if (*MODS[M_ROCKETS].on) { *at<bool>(g, 0x7A) = false; if (*at<bool>(g, 0x78)) *at<float>(g, 0x28C) = 0.f; } } }
+  if (*MODS[M_AMMO].on || *MODS[M_RAPID].on || *MODS[M_NORECOIL].on || *MODS[M_ROCKETS].on) { Obj arr = findAll(K_Gun); for (int i = 0; arr && i < alen(arr); i++) { Obj g = ((Obj*)aptr(arr))[i]; if (!g) continue; if (*MODS[M_AMMO].on) { *at<int>(g, o_gun_rounds) = 30; *at<int>(g, o_gun_chamber) = 1; *at<bool>(g, 0x1DC) = false; *at<bool>(g, 0x294) = false; *at<bool>(g, 0x314) = true; } if (*MODS[M_RAPID].on) { *at<float>(g, 0x28C) = 0.f; *at<bool>(g, 0x314) = true; *at<bool>(g, 0x294) = false; } if (*MODS[M_NORECOIL].on) { *at<float>(g, 0x54) = 0.f; *at<float>(g, 0x58) = 0.f; *at<V3>(g, 0x230) = {0, 0, 0}; } if (*MODS[M_ROCKETS].on) { *at<bool>(g, 0x7A) = false; if (*at<bool>(g, 0x78)) *at<float>(g, 0x28C) = 0.f; } } }
   if (*MODS[M_ROCKETS].on) { Field f = class_get_field_from_name(K_Gun, "RocketsLeft"); if (f) { int v = 99; field_static_set_value(f, &v); } }
   // drone mods: no cooldown, no distance limit, speed boost, invincible, clean camera
-  if (K_Drones && (*MODS[M_CAM].on || C.droneSpeed > 0)) { Obj arr = findAll(K_Drones); for (int i = 0; arr && i < alen(arr); i++) { Obj d = ((Obj*)aptr(arr))[i]; if (!d) continue;
+  if (K_Drones && (*MODS[M_CAM].on || C.droneSpeed > 0 || C.droneGod)) { Obj arr = findAll(K_Drones); for (int i = 0; arr && i < alen(arr); i++) { Obj d = ((Obj*)aptr(arr))[i]; if (!d) continue;
     if (*MODS[M_CAM].on && o_drone_refill >= 0) *at<float>(d, o_drone_refill) = 999.f;
-    if (*MODS[M_CAM].on) *at<float>(d, 0x50) = 99999.f; // reach: remove distance limit
+    if (*MODS[M_CAM].on) { *at<float>(d, 0x50) = 99999.f; *at<float>(d, 0xD4) = 0.f; *at<float>(d, 0xD0) = 999999.f; }
     if (C.droneSpeed > 0) { float m = VEH_SPEED_MULT[C.droneSpeed]; *at<float>(d, 0x38) = 8.f * m; }
   } }
   // drone invincible: skip End (destroy) and set crashSpeed absurdly high so it never triggers
