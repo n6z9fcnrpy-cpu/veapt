@@ -79,7 +79,7 @@ final class Injector {
     run("[ -f " + DIR + "/backup/data.tar ] && tar -C /data/data -xf " + DIR + "/backup/data.tar || cp -a " + DIR + "/backup/data_dir/. /data/data/" + PKG + "/");
     run("chown -R " + nuid + ":" + nuid + " /data/data/" + PKG + " && restorecon -R /data/data/" + PKG + " || true");
     run("[ -d " + DIR + "/backup/ext/" + PKG + " ] && cp -a " + DIR + "/backup/ext/" + PKG + " /sdcard/Android/data/ || true");
-    run("rm -f " + TMP + "/veapt.apk"); log.say("DONE. Launch the game. Hold BOTH grips + BOTH triggers for 1 second to open VEAPT.\nLog: /sdcard/Android/data/" + PKG + "/files/veapt.log");
+    run("rm -f " + TMP + "/veapt.apk"); log.say("DONE. Launch the game. Hold X + the top (index) trigger to open VEAPT.\nLog: /sdcard/Android/data/" + PKG + "/files/veapt.log");
   }
   void sounds() throws Exception {
     if (!checkRoot()) return; String dst = "/sdcard/Android/data/" + PKG + "/files/sounds";
@@ -87,6 +87,17 @@ final class Injector {
     run("for f in " + DIR + "/sounds/*.wav /sdcard/Download/*.wav; do [ -f \"$f\" ] && cp \"$f\" " + dst + "/; done; chmod 666 " + dst + "/* 2>/dev/null; true");
     String n = run("ls " + dst + "/*.wav 2>/dev/null | wc -l").trim();
     log.say("sounds installed for the game: " + n + "\nPut 16-bit PCM .wav files in " + DIR + "/sounds (or Downloads), press Sounds again, then open the SOUNDS tab in the VEAPT menu.");
+  }
+  /** Self-update: check GitHub latest, download, install over this app with root. Returns true if an update was started. */
+  boolean selfUpdate(boolean install) throws Exception {
+    String cur = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0).versionName; log.say("this loader: v" + cur + " - checking GitHub...");
+    String[] l = Updater.latest(); if (!Updater.newer(l[0], cur)) { log.say("up to date (latest release is " + l[0] + ")"); return false; }
+    log.say("update available: " + l[0]); if (!install) { log.say("press Update to install it"); return true; }
+    File f = new File(ctx.getFilesDir(), "update.apk"); log.say("downloading " + l[0] + "..."); Updater.download(l[1], f); log.say("downloaded " + f.length() / 1024 + " KB");
+    if (!checkRoot()) { log.say("Root is needed to install the update silently. Nothing was changed."); return true; }
+    run("cp " + f.getPath() + " " + TMP + "/veapt_update.apk && chmod 644 " + TMP + "/veapt_update.apk");
+    log.say("installing - VEAPT will close. Open it again to use " + l[0] + ".");
+    run("(sleep 1; pm install -r -d " + TMP + "/veapt_update.apk; rm -f " + TMP + "/veapt_update.apk) >/dev/null 2>&1 &"); return true;
   }
   void showLog() throws Exception {
     if (!checkRoot()) return;

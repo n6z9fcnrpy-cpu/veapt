@@ -43,7 +43,7 @@ static void initPaths() {
 struct Cfg {
   bool god = false, ammo = false, speed = false, jump = false, arms = false, noclip = false, platforms = false,
        pull = false, camTimer = false, esp = false, aim = false, finger = true;
-  int pullBtn = 0;      // 0 trigger, 1 grip  (platforms use the other one)
+  int pullBtn = 1;      // 0 trigger, 1 grip (lower trigger)  (platforms use the other one)
   int pullSpeed = 1;    // 0..2
   int speedMult = 1;    // 0..2
   int aimStrength = 1;  // 0..3
@@ -117,6 +117,7 @@ static double nowSec() { timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); retur
 
 // ------------------------------------------------------------------ Unity bindings (resolved once, by name)
 static Klass K_GO, K_Obj, K_Comp, K_Tr, K_Tex, K_Mat, K_Shader, K_Rend, K_Cam, K_Time, K_Coll, K_C32, K_RB;
+static Klass K_XRDevs, K_XRDev, K_XRUsages; static Meth m_getDev, m_tryBool; static uint8_t g_usageX[32]; static bool g_xOk = false;
 static Meth m_prim, m_goTr, m_goActive, m_goGetComp, m_goLayer, m_destroy, m_tget, m_pget, m_pset, m_rget, m_rset, m_sset, m_fwd, m_find,
     m_texCtor, m_texPix, m_texApply, m_matCtor, m_matTex, m_rendMat, m_shFind, m_timeU, m_camMain, m_collEn, m_rbVelSet, m_rbGrav, m_rbVelGet,
     m_glob;
@@ -137,6 +138,11 @@ static bool resolveUnity() {
   m_camMain = method(K_Cam, "get_main", 0); m_collEn = method(K_Coll, "set_enabled", 1);
   m_rbVelSet = method(K_RB, "set_linearVelocity", 1); m_rbVelGet = method(K_RB, "get_linearVelocity", 0); m_rbGrav = method(K_RB, "set_useGravity", 1);
   m_glob = methodSig(K_Shader, "SetGlobalFloat", {"System.String", "System.Single"});
+  K_XRDevs = klass("UnityEngine.XR", "InputDevices"); K_XRDev = klass("UnityEngine.XR", "InputDevice"); K_XRUsages = klass("UnityEngine.XR", "CommonUsages");
+  m_getDev = method(K_XRDevs, "GetDeviceAtXRNode", 1);
+  if (K_XRDev) { void* it = nullptr; Meth m; while ((m = class_get_methods(K_XRDev, &it))) if (!strcmp(method_get_name(m), "TryGetFeatureValue") && method_get_param_count(m) == 2 && strstr(type_get_name(method_get_param(m, 0)), "Boolean")) { m_tryBool = m; break; } }
+  if (K_XRUsages) { Field f = class_get_field_from_name(K_XRUsages, "primaryButton"); if (f) { memset(g_usageX, 0, sizeof g_usageX); field_static_get_value(f, g_usageX); g_xOk = m_getDev && m_tryBool; } }
+  vlog("X button input: %s", g_xOk ? "ok" : "UNAVAILABLE (falling back to grips+triggers)");
   return K_GO && K_Tr && K_Tex && K_Mat && m_prim && m_pget && m_pset && m_texCtor && m_texPix && m_texApply && m_matCtor && m_rendMat && m_timeU && m_camMain && m_tget;
 }
 static Obj trOf(Obj comp) { return call(m_tget, comp, nullptr); }
@@ -151,6 +157,10 @@ static float nowU() { return unboxed<float>(call(m_timeU, nullptr, nullptr)); }
 static Obj camMain() { return call(m_camMain, nullptr, nullptr); }
 static Obj findAll(Klass k) { if (!k || !m_find) return nullptr; bool inc = false; void* a[2] = {typeObj(k), &inc}; return call(m_find, nullptr, a); }
 static Obj staticObj(Klass k, const char* field) { if (!k) return nullptr; Field f = class_get_field_from_name(k, field); if (!f) return nullptr; Obj o = nullptr; field_static_get_value(f, &o); return o; }
+static bool xHeld() {  // left controller primary button = X
+  if (!g_xOk) return false; int node = 4; void* a[1] = {&node}; Obj dev = call(m_getDev, nullptr, a); if (!dev) return false;
+  bool v = false; void* b[2] = {g_usageX, &v}; Obj r = call(m_tryBool, dev, b); return r && unboxed<bool>(r) && v;
+}
 static float callF(Obj o, Meth m) { return unboxed<float>(call(m, o, nullptr)); }
 
 // ------------------------------------------------------------------ game classes / field offsets (names from the v1.9 dump)
@@ -357,7 +367,7 @@ struct Tab { const char* name; std::vector<Item> items; };
 static std::vector<Tab> g_tabs = {
     {"COMBAT", {{"God mode", "Ignore damage and death on your client", K_TOGGLE, M_GOD}, {"Infinite ammo", "Rounds do not run out", K_TOGGLE, M_AMMO}, {"Heal now", "Refill your health", K_BUTTON, A_HEAL}, {"Spawn magazine", "Magazine in front of you", K_BUTTON, A_MAG}}},
     {"MOVE", {{"Speed boost", "Higher speed limit and jump", K_TOGGLE, M_SPEED}, {"Speed amount", "x1.5 / x2 / x3", K_CYCLE, Y_SPEEDM}, {"Super jump", "Stronger jumps", K_TOGGLE, M_JUMP}, {"Long arms", "Reach further", K_TOGGLE, M_ARMS}, {"Noclip", "Walk through walls. Pair with Pull", K_TOGGLE, M_NOCLIP}}},
-    {"PULL", {{"Pull", "Hold button: pulled where your hand points", K_TOGGLE, M_PULL}, {"Pull button", "Trigger or Grip (platforms use the other)", K_CYCLE, Y_PULLBTN}, {"Pull speed", "Slow / medium / fast", K_CYCLE, Y_PULLSPD}, {"Platforms", "Solid platform under a hand while held", K_TOGGLE, M_PLAT}}},
+    {"PULL", {{"Pull", "Hold grip (lower trigger): pulled where hand points", K_TOGGLE, M_PULL}, {"Pull button", "Trigger or Grip (platforms use the other)", K_CYCLE, Y_PULLBTN}, {"Pull speed", "Slow / medium / fast", K_CYCLE, Y_PULLSPD}, {"Platforms", "Solid platform under a hand while held", K_TOGGLE, M_PLAT}}},
     {"SPAWN", {{"Spawn heli", "Bring the helicopter to you", K_BUTTON, A_HELI}, {"Spawn car", "Bring the jeep to you", K_BUTTON, A_CAR}, {"Heli home", "Send helicopter back", K_BUTTON, A_HELI_HOME}, {"Car home", "Send jeep back", K_BUTTON, A_CAR_HOME}}},
     {"VISUAL", {{"ESP markers", "Markers on other players (your view)", K_TOGGLE, M_ESP}, {"Finger circle", "Circle on the clicking finger", K_TOGGLE, M_FINGER}, {"Camera timer off", "Drone/camera timer stops", K_TOGGLE, M_CAM}}},
     {"AIM", {{"Aim assist", "Nudges your gun toward targets near aim", K_TOGGLE, M_AIM}, {"Strength", "How hard it nudges", K_CYCLE, Y_AIMSTR}, {"Cone", "How close to your aim a target must be", K_CYCLE, Y_AIMCONE}}},
@@ -539,7 +549,7 @@ static Quad g_plat[2]; static bool g_platOn[2] = {false, false};
 static float btnVal(int hand /*0 R 1 L*/, int which /*0 trigger 1 grip*/) { return which == 0 ? (hand ? idxL : idxR) : (hand ? gripL : gripR); }
 static void gameplayMods() {
   Obj p = playerObj(); if (!p) return;
-  bool both = (gripL > .8f && gripR > .8f && idxL > .8f && idxR > .8f);  // menu-open combo: never pull/platform during it
+  bool both = g_xOk ? (xHeld() && (idxL > .8f || idxR > .8f)) : (gripL > .8f && gripR > .8f && idxL > .8f && idxR > .8f);  // menu-open combo: never pull/platform during it
   Obj hands[2] = {*at<Obj>(p, o_pl_rh), *at<Obj>(p, o_pl_lh)};
   if (C.pull && !g_open && !both) {
     V3 sum{0, 0, 0}; int n = 0;
@@ -602,9 +612,9 @@ static void tick() {
   applyPlayerNumbers(); applyNoclip();
   if (C.noclip) { Obj p = playerObj(); Obj rb = p ? *at<Obj>(p, o_pl_rb) : nullptr; if (rb && !(C.pull && (idxL > .7f || idxR > .7f || gripL > .7f || gripR > .7f))) { V3 z{0, 0, 0}; void* a[1] = {&z}; call(m_rbVelSet, rb, a); } }
   gameplayMods(); espUpdate(ct);
-  // open/close combo: both grips + both triggers held 0.7 s
-  bool combo = gripL > .85f && gripR > .85f && idxL > .85f && idxR > .85f;
-  if (combo) { if (g_comboT == 0) g_comboT = nowSec(); else if (nowSec() - g_comboT > 0.7) { if (g_open) closeMenu(); else openMenu(); g_comboT = nowSec() + 1.5; } } else if (g_comboT <= nowSec()) g_comboT = 0;
+  // open/close: X held + top (index) trigger. Falls back to both grips + both triggers if X cannot be read.
+  bool combo = g_xOk ? (xHeld() && (idxL > .8f || idxR > .8f)) : (gripL > .85f && gripR > .85f && idxL > .85f && idxR > .85f);
+  static bool comboWas = false; if (combo && !comboWas && nowSec() > g_comboT) { if (g_open) closeMenu(); else openMenu(); g_comboT = nowSec() + 0.6; } comboWas = combo;
   // boot screen shows once, a moment after the player is in the world
   if (!g_bootShown && g_panel.go && posOf(ct).y > 0.4f && t > 6.f) { g_bootShown = true; g_bootStart = nowSec(); g_stage[4] = 1; openMenu(); }
   if (g_open) {

@@ -8,7 +8,7 @@ Changes your own client only. Test offline or in a private lobby.
 2. Root with Singularity (root is lost on reboot).
 3. Open **VEAPT** from Unknown Sources -> **Check root** -> **Inject**.
    Inject backs up the original game and your save to `/sdcard/VEAPT`, installs a patched copy signed with a key generated on your headset, and restores your save.
-4. Launch the game. **Hold both grips + both triggers for 0.7 s** to open/close the menu. Poke buttons with the circled fingertip.
+4. Launch the game. **Hold X + the top (index) trigger** to open/close the menu. Poke buttons with the circled fingertip.
 5. **Restore original** puts the untouched game back.
 
 ## Menu

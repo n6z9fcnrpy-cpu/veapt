@@ -28,3 +28,4 @@ Kicking / anything acting on other players; unbanner / ban or fair-play bypass; 
 
 ## If something fails, user says one of
 NO ROOT / [n/7] step / ERROR line / NO MENU / [FAIL] stage / CRASH ON START / <mod> DOES NOTHING / CAN'T CONNECT. Log: /sdcard/Android/data/com.sef.THEWARRR/files/veapt.log
+- Loader updates install over the old one ONLY if signed with the same key: keep ~/.android/debug.keystore (never commit it).
