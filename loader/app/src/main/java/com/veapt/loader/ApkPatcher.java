@@ -28,12 +28,13 @@ final class ApkPatcher {
         e.name = new String(cd, p + 46, e.nameLen, "UTF-8"); int total = 46 + e.nameLen + e.extraLen + e.commentLen; e.cd = Arrays.copyOfRange(cd, p, p + total);
         es.add(e); p += total;
       }
-      long pos = 0; List<byte[]> newCd = new ArrayList<>(); boolean sawLib = false;
+      boolean hasOrig = false; for (E e : es) if (e.name.equals(LIB_ORIG)) hasOrig = true;   // already patched once: keep the real original, replace our old payload
+      long pos = 0; List<byte[]> newCd = new ArrayList<>(); boolean sawLib = hasOrig;
       byte[] buf = new byte[1 << 20];
       for (E e : es) {
         String nm = e.name; String up = nm.toUpperCase(Locale.ROOT);
         if (up.startsWith("META-INF/") && (up.endsWith(".SF") || up.endsWith(".RSA") || up.endsWith(".DSA") || up.endsWith(".EC") || up.endsWith("/MANIFEST.MF"))) continue;
-        if (nm.equals(LIB)) { nm = LIB_ORIG; sawLib = true; }
+        if (nm.equals(LIB)) { if (hasOrig) continue; nm = LIB_ORIG; sawLib = true; }
         raf.seek(e.off); byte[] lh = new byte[30]; raf.readFully(lh); int lNameLen = le16(lh, 26), lExtraLen = le16(lh, 28); long dataStart = e.off + 30 + lNameLen + lExtraLen;
         byte[] nb = nm.getBytes("UTF-8"); int pad = 0;
         if (e.method == 0) pad = (int) ((4 - ((pos + 30 + nb.length) & 3)) & 3);

@@ -2,33 +2,82 @@ package com.veapt.loader;
 
 import android.app.Activity;
 import android.content.Intent;
+import android.content.pm.ApplicationInfo;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
+import android.text.SpannableStringBuilder;
+import android.text.Spanned;
+import android.text.style.ForegroundColorSpan;
 import android.view.Gravity;
+import android.view.View;
 import android.widget.*;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.zip.ZipFile;
 
 public class MainActivity extends Activity {
-  private TextView logv; private ScrollView sv; private boolean busy;
+  static final int BG = 0xFF0B0D14, CARD = 0xFF151927, PURPLE = 0xFF7B4CC4, GREEN = 0xFF8DFF3A, TXT = 0xFFE6EBF7, DIM = 0xFF8790A8, RED = 0xFFFF5A5A, CYAN = 0xFF4DE3FF;
+  private TextView logv, pillLoader, pillGame, pillMod, stepText; private ScrollView sv; private View fill; private FrameLayout track; private boolean busy; private final List<View> buttons = new ArrayList<>();
+  private SpannableStringBuilder logText = new SpannableStringBuilder();
+
+  private int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density + .5f); }
+  private GradientDrawable round(int color, int r) { GradientDrawable g = new GradientDrawable(); g.setColor(color); g.setCornerRadius(dp(r)); return g; }
+
   @Override protected void onCreate(Bundle b) {
-    super.onCreate(b); LinearLayout root = new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL); root.setBackgroundColor(Color.rgb(10, 12, 20)); root.setPadding(40, 30, 40, 30);
-    TextView t = new TextView(this); t.setText("VEAPT"); t.setTextSize(44); t.setTypeface(Typeface.MONOSPACE, Typeface.BOLD); t.setTextColor(Color.rgb(0, 229, 255)); root.addView(t);
-    TextView s = new TextView(this); s.setText("loader for TheNeverEndingWar v1.9  -  needs root (Singularity)"); s.setTextColor(Color.GRAY); s.setTextSize(16); root.addView(s);
-    LinearLayout row = new LinearLayout(this); row.setGravity(Gravity.CENTER_VERTICAL); row.setPadding(0, 24, 0, 24);
-    row.addView(btn("Check root", () -> new Injector(this, this::say).checkRoot()));
-    row.addView(btn("Inject", () -> new Injector(this, this::say).inject()));
-    row.addView(btn("Update", () -> new Injector(this, this::say).selfUpdate(true)));
-    row.addView(btn("Show log", () -> new Injector(this, this::say).showLog()));
-    row.addView(btn("Sounds", () -> new Injector(this, this::say).sounds()));
-    row.addView(btn("Restore original", () -> new Injector(this, this::say).restore()));
-    Button launch = new Button(this); launch.setText("Launch game"); launch.setOnClickListener(v -> { Intent i = getPackageManager().getLaunchIntentForPackage(Injector.PKG); if (i != null) startActivity(i); else say("game not installed"); }); row.addView(launch);
-    root.addView(row);
-    sv = new ScrollView(this); logv = new TextView(this); logv.setTextColor(Color.rgb(225, 232, 245)); logv.setTypeface(Typeface.MONOSPACE); logv.setTextSize(15); sv.addView(logv); root.addView(sv, new LinearLayout.LayoutParams(-1, 0, 1f));
-    setContentView(root); new Thread(() -> { try { new Injector(this, this::say).selfUpdate(false); } catch (Throwable e) { say("update check skipped: " + e.getMessage()); } }).start(); say("Ready. Press Check root first. Inject backs up your save, replaces the game with a VEAPT-patched copy, then restores the save.");
+    super.onCreate(b); ScrollView outer = new ScrollView(this); outer.setBackgroundColor(BG); LinearLayout root = new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL); root.setPadding(dp(28), dp(22), dp(28), dp(22)); outer.addView(root);
+    // header: logo + name
+    LinearLayout head = new LinearLayout(this); head.setGravity(Gravity.CENTER_VERTICAL); ImageView logo = new ImageView(this); logo.setImageResource(R.drawable.logo); head.addView(logo, new LinearLayout.LayoutParams(dp(92), dp(92)));
+    LinearLayout names = new LinearLayout(this); names.setOrientation(LinearLayout.VERTICAL); names.setPadding(dp(18), 0, 0, 0);
+    TextView t = new TextView(this); t.setText("VEAPT"); t.setTextSize(46); t.setTypeface(Typeface.create("sans-serif-black", Typeface.BOLD)); t.setTextColor(GREEN); t.setLetterSpacing(0.12f); names.addView(t);
+    TextView s = new TextView(this); s.setText("mod loader for TheNeverEndingWar v1.9"); s.setTextColor(DIM); s.setTextSize(15); names.addView(s); head.addView(names); root.addView(head);
+    // status pills
+    LinearLayout pills = new LinearLayout(this); pills.setPadding(0, dp(16), 0, dp(10)); pillLoader = pill(); pillGame = pill(); pillMod = pill(); pills.addView(pillLoader); pills.addView(pillGame); pills.addView(pillMod); root.addView(pills);
+    // progress card
+    LinearLayout card = new LinearLayout(this); card.setOrientation(LinearLayout.VERTICAL); card.setBackground(round(CARD, 18)); card.setPadding(dp(18), dp(14), dp(18), dp(16));
+    stepText = new TextView(this); stepText.setTextColor(TXT); stepText.setTextSize(16); stepText.setText("Ready"); card.addView(stepText);
+    track = new FrameLayout(this); track.setBackground(round(0xFF232A3F, 8)); fill = new View(this); fill.setBackground(round(GREEN, 8)); track.addView(fill, new FrameLayout.LayoutParams(0, dp(12)));
+    LinearLayout.LayoutParams tl = new LinearLayout.LayoutParams(-1, dp(12)); tl.topMargin = dp(10); card.addView(track, tl); root.addView(card, new LinearLayout.LayoutParams(-1, -2));
+    // buttons
+    Button inject = button("INJECT  VEAPT INTO THE GAME", GREEN, 0xFF0B0D14, 20, () -> new Injector(this, this::say).inject()); LinearLayout.LayoutParams il = new LinearLayout.LayoutParams(-1, dp(74)); il.topMargin = dp(16); root.addView(inject, il);
+    root.addView(row(button("Check root", PURPLE, TXT, 15, () -> new Injector(this, this::say).checkRoot()), button("Launch game", PURPLE, TXT, 15, this::launch), button("Restore original", 0xFF3A2A55, TXT, 15, () -> new Injector(this, this::say).restore())));
+    root.addView(row(button("Sounds", 0xFF232A3F, TXT, 15, () -> new Injector(this, this::say).sounds()), button("Show log", 0xFF232A3F, TXT, 15, () -> new Injector(this, this::say).showLog()), button("Update", 0xFF232A3F, GREEN, 15, () -> new Injector(this, this::say).selfUpdate(true))));
+    // log
+    TextView lh = new TextView(this); lh.setText("LOG"); lh.setTextColor(DIM); lh.setLetterSpacing(0.2f); lh.setTextSize(13); lh.setPadding(dp(4), dp(18), 0, dp(6)); root.addView(lh);
+    sv = new ScrollView(this); sv.setBackground(round(CARD, 14)); sv.setPadding(dp(14), dp(12), dp(14), dp(12)); logv = new TextView(this); logv.setTextColor(TXT); logv.setTypeface(Typeface.MONOSPACE); logv.setTextSize(14); sv.addView(logv);
+    root.addView(sv, new LinearLayout.LayoutParams(-1, dp(300)));
+    setContentView(outer); refreshPills();
+    new Thread(() -> { try { new Injector(this, this::say).selfUpdate(false); } catch (Throwable e) { say("update check skipped: " + e.getMessage()); } }).start();
+    say("Ready. 1) Check root  2) Inject  3) Launch game  4) hold X + top trigger in-game to open the menu.");
   }
-  private Button btn(String label, Task task) {
-    Button b = new Button(this); b.setText(label); b.setOnClickListener(v -> { if (busy) return; busy = true; new Thread(() -> { try { task.run(); } catch (Throwable e) { say("ERROR: " + e); } finally { busy = false; } }).start(); }); return b;
+  @Override protected void onResume() { super.onResume(); if (pillLoader != null) refreshPills(); }
+
+  private TextView pill() { TextView p = new TextView(this); p.setTextSize(13); p.setTextColor(TXT); p.setPadding(dp(14), dp(7), dp(14), dp(7)); p.setBackground(round(CARD, 20)); LinearLayout.LayoutParams l = new LinearLayout.LayoutParams(-2, -2); l.rightMargin = dp(8); p.setLayoutParams(l); return p; }
+  private void refreshPills() {
+    String ver = "?"; try { ver = getPackageManager().getPackageInfo(getPackageName(), 0).versionName; } catch (Exception ignored) {}
+    pillLoader.setText("loader v" + ver); boolean installed = false, injected = false;
+    try { ApplicationInfo ai = getPackageManager().getApplicationInfo(Injector.PKG, 0); installed = true; try (ZipFile z = new ZipFile(ai.sourceDir)) { injected = z.getEntry("lib/arm64-v8a/libmain_orig.so") != null; } } catch (Exception ignored) {}
+    pillGame.setText(installed ? "game: installed" : "game: NOT installed"); pillGame.setTextColor(installed ? GREEN : RED);
+    pillMod.setText(injected ? "VEAPT: injected" : "VEAPT: not injected"); pillMod.setTextColor(injected ? GREEN : DIM);
   }
+  private Button button(String label, int color, int textColor, int size, Task task) {
+    Button b = new Button(this); b.setText(label); b.setAllCaps(false); b.setTextSize(size); b.setTextColor(textColor); b.setTypeface(Typeface.DEFAULT_BOLD); b.setBackground(round(color, 16));
+    b.setOnClickListener(v -> { if (busy) return; busy = true; setBusy(true); new Thread(() -> { try { task.run(); } catch (Throwable e) { say("ERROR: " + e); } finally { busy = false; runOnUiThread(() -> { setBusy(false); refreshPills(); }); } }).start(); });
+    buttons.add(b); return b;
+  }
+  private LinearLayout row(View... vs) { LinearLayout r = new LinearLayout(this); r.setPadding(0, dp(10), 0, 0); for (View v : vs) { LinearLayout.LayoutParams l = new LinearLayout.LayoutParams(0, dp(60), 1f); l.rightMargin = dp(6); l.leftMargin = dp(6); r.addView(v, l); } return r; }
+  private void setBusy(boolean on) { for (View v : buttons) v.setAlpha(on ? 0.45f : 1f); }
+  private void launch() { Intent i = getPackageManager().getLaunchIntentForPackage(Injector.PKG); if (i != null) startActivity(i); else say("ERROR: the game is not installed"); }
   interface Task { void run() throws Exception; }
-  private void say(String m) { runOnUiThread(() -> { logv.append(m + "\n"); sv.post(() -> sv.fullScroll(ScrollView.FOCUS_DOWN)); }); }
+
+  private void progress(float f, int color, String label) { runOnUiThread(() -> { fill.setBackground(round(color, 8)); int w = (int) (track.getWidth() * f); FrameLayout.LayoutParams p = (FrameLayout.LayoutParams) fill.getLayoutParams(); p.width = w; fill.setLayoutParams(p); if (label != null) stepText.setText(label); }); }
+  private void say(String m) {
+    int color = TXT; String u = m.toUpperCase();
+    if (u.startsWith("ERROR") || u.contains("NO ROOT") || u.contains("FAILED")) { color = RED; progress(1f, RED, "Stopped - see the log"); }
+    else if (m.startsWith("DONE") || u.startsWith("ROOT OK") || u.contains("UP TO DATE")) { color = GREEN; if (m.startsWith("DONE")) progress(1f, GREEN, "Done"); }
+    else if (m.startsWith("[")) { color = CYAN; try { int n = Integer.parseInt(m.substring(1, m.indexOf('/'))); progress(n / 7f, GREEN, "Step " + m.substring(1, m.indexOf(']'))); } catch (Exception ignored) {} }
+    else if (u.contains("UPDATE AVAILABLE")) color = 0xFFFFD25A;
+    final int c = color; runOnUiThread(() -> { int st = logText.length(); logText.append(m).append('\n'); logText.setSpan(new ForegroundColorSpan(c), st, logText.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE); logv.setText(logText); sv.post(() -> sv.fullScroll(ScrollView.FOCUS_DOWN)); });
+  }
 }
