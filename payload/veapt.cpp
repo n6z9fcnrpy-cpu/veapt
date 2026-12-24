@@ -554,25 +554,28 @@ static void placePanel() {
 }
 static bool g_wristPlacedOnce = false; static int g_wristFails = 0;
 static void followWrist() {
-  Obj lh = handT(1);
+  Obj lh = handT(1); Obj rig = localRig(); Obj head = (rig && o_rig_head >= 0) ? *at<Obj>(rig, o_rig_head) : nullptr;
   if (!lh) { if (++g_wristFails == 30) vlog("wrist mode: no hand"); if (!g_wristPlacedOnce) placePanel(); return; }
-  Q4 hr = rotOf(lh);
-  // watch-style: menu sits on back of hand, faces up from wrist
-  // hand local Y = up from controller top, rotate quad so its face (-Z) aligns with hand Y
-  Q4 tilt = qaxang(V3{1, 0, 0}, 1.5708f); // +90° X: maps quad -Z to hand +Y
-  Q4 q = qmul(hr, tilt);
-  V3 up = qrot(hr, V3{0, 1, 0}); // hand up = menu normal direction
-  V3 fwd = qrot(hr, V3{0, 0, 1}); // hand forward = toward fingers
   V3 H = posOf(lh);
-  V3 target = H + up * 0.06f + fwd * (-0.02f); // slightly above wrist, back toward arm
+  V3 E = (head && alive(head)) ? posOf(head) : (H + V3{0, 0.5f, 0});
+  // position: above left hand, offset toward head slightly
+  V3 up = qrot(rotOf(lh), V3{0, 1, 0});
+  V3 target = H + up * 0.08f;
   float k = g_wristPlacedOnce ? 0.30f : 1.f;
   g_pc = g_pc + (target - g_pc) * k;
-  g_pn = norm(qrot(q, V3{0, 0, -1})); // panel normal (points up from wrist)
-  g_pr = norm(qrot(q, V3{1, 0, 0})); // panel right
-  g_pu = norm(qrot(q, V3{0, 1, 0})); // panel up (toward fingers)
-  g_pw = 0.32f; g_ph = 0.24f;
+  // orientation: face toward head, but tilt panel to be readable (like looking at a watch)
+  V3 toHead = norm(E - g_pc);
+  float yaw = atan2f(toHead.x, toHead.z);
+  // tilt down 35° so the panel angles toward you like a watch face
+  Q4 qy = qyaw(yaw);
+  Q4 tilt = qaxang(V3{1, 0, 0}, -0.61f); // ~35° forward tilt
+  Q4 q = qmul(qy, tilt);
+  g_pn = norm(qrot(q, V3{0, 0, -1}));
+  g_pr = norm(qrot(q, V3{1, 0, 0}));
+  g_pu = norm(qrot(q, V3{0, 1, 0}));
+  g_pw = 0.30f; g_ph = 0.22f;
   setPos(g_panel.tr, g_pc); setRot(g_panel.tr, q); setScale(g_panel.tr, V3{g_pw, g_ph, 1});
-  if (!g_wristPlacedOnce) { vlog("wrist menu: watch-style hand=(%.2f,%.2f,%.2f)", H.x, H.y, H.z); g_wristPlacedOnce = true; }
+  if (!g_wristPlacedOnce) { vlog("wrist menu: hand=(%.2f,%.2f,%.2f) head=(%.2f,%.2f,%.2f) up=(%.2f,%.2f,%.2f)", H.x, H.y, H.z, E.x, E.y, E.z, up.x, up.y, up.z); g_wristPlacedOnce = true; }
 }
 static void setGuiZ() { if (m_glob) { float v = 8.f; void* a[2] = {str("unity_GUIZTestMode"), &v}; call(m_glob, nullptr, a); } }
 static void openMenu() { if (!g_panel.go) return; g_wristPlacedOnce = false; if (C.menuMode == 0) followWrist(); else placePanel(); goActive(g_panel.go, true); g_open = true; g_dirty = true; g_openAt = nowSec(); setGuiZ(); }
