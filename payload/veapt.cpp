@@ -46,7 +46,7 @@ static void initPaths() {
 // ------------------------------------------------------------------ config + mod registry
 struct Cfg {
   bool god = false, ammo = false, speed = false, jump = false, arms = false, noclip = false, platforms = false,
-       pull = false, camTimer = false, esp = false, aim = false, finger = true;
+       pull = false, camTimer = false, esp = false, aim = false, finger = true, rapidFire = false, infRockets = false;
   int pullBtn = 1;      // 0 trigger, 1 grip (lower trigger)  (platforms use the other one)
   int pullSpeed = 1;    // 0..2
   int speedMult = 1;    // 0..2
@@ -75,8 +75,10 @@ static Mod MODS[] = {
     {"ESP markers", "Markers on other players (your view only)", &C.esp, applyAll, false},
     {"Aim assist", "Nudges your gun toward targets near your aim", &C.aim, applyAll, false},
     {"Finger circle", "Circle on the finger that clicks the menu", &C.finger, applyAll, false},
+    {"Rapid fire", "No cooldown between shots", &C.rapidFire, applyAll, false},
+    {"Infinite rockets", "Rockets never run out", &C.infRockets, applyAll, false},
 };
-enum { M_GOD, M_AMMO, M_SPEED, M_JUMP, M_ARMS, M_NOCLIP, M_PLAT, M_PULL, M_CAM, M_ESP, M_AIM, M_FINGER, M_COUNT };
+enum { M_GOD, M_AMMO, M_SPEED, M_JUMP, M_ARMS, M_NOCLIP, M_PLAT, M_PULL, M_CAM, M_ESP, M_AIM, M_FINGER, M_RAPID, M_ROCKETS, M_COUNT };
 
 static void saveCfg() {
   char p[300]; snprintf(p, sizeof p, "%s/veapt_settings.txt", g_filesdir); FILE* f = fopen(p, "w"); if (!f) return;
@@ -190,7 +192,7 @@ static float callF(Obj o, Meth m) { return unboxed<float>(call(m, o, nullptr)); 
 
 // ------------------------------------------------------------------ game classes / field offsets (names from the v1.9 dump)
 static Klass K_WarNet, K_Gun, K_Drones, K_Player, K_Rig, K_GameMenu, K_Vehicles, K_Vehicle, K_Armory, K_Remote, K_FairPlay, K_RoomMgr;
-static int o_wn_health, o_wn_dead, o_wn_max, o_gun_rounds, o_gun_chamber, o_pl_vlimit, o_pl_jspeed, o_pl_jmult, o_pl_arm, o_pl_head, o_pl_body, o_pl_rb,
+static int o_wn_health, o_wn_dead, o_wn_max, o_gun_rounds, o_gun_chamber, o_gun_firerate, o_drone_refill, o_pl_vlimit, o_pl_jspeed, o_pl_jmult, o_pl_arm, o_pl_head, o_pl_body, o_pl_rb,
     o_pl_layers, o_pl_lh, o_pl_rh, o_gm_rig, o_rig_read, o_veh_all, o_v_dead, o_v_health, o_v_max, o_rp_head, o_rig_head, o_rig_lc, o_rig_rc, o_rig_lt, o_rig_rt;
 static Meth g_rigGetL, g_rigGetR, g_rigIdxL, g_rigIdxR, g_rigTip, g_vehFloor, g_spawnMag, g_vehReset;
 static bool resolveGame() {
@@ -198,7 +200,8 @@ static bool resolveGame() {
   K_Rig = klass("", "GorillaBodyRig"); K_GameMenu = klass("", "GameMenu"); K_Vehicles = klass("", "Vehicles"); K_Vehicle = klass("", "Vehicle");
   K_Armory = klass("", "Armory"); K_Remote = klass("", "RemotePlayer"); K_FairPlay = klass("", "FairPlay"); K_RoomMgr = klass("", "RoomManager");
   o_wn_health = fieldOff(K_WarNet, "health"); o_wn_dead = fieldOff(K_WarNet, "dead"); o_wn_max = fieldOff(K_WarNet, "maxHealth");
-  o_gun_rounds = fieldOff(K_Gun, "rounds"); o_gun_chamber = fieldOff(K_Gun, "chamber");
+  o_gun_rounds = fieldOff(K_Gun, "rounds"); o_gun_chamber = fieldOff(K_Gun, "chamber"); o_gun_firerate = fieldOff(K_Gun, "fireRate");
+  o_drone_refill = fieldOff(K_Drones, "refill");
   o_pl_vlimit = fieldOff(K_Player, "velocityLimit"); o_pl_jspeed = fieldOff(K_Player, "maxJumpSpeed"); o_pl_jmult = fieldOff(K_Player, "jumpMultiplier");
   o_pl_arm = fieldOff(K_Player, "maxArmLength"); o_pl_head = fieldOff(K_Player, "headCollider"); o_pl_body = fieldOff(K_Player, "bodyCollider");
   o_pl_rb = fieldOff(K_Player, "playerRigidBody"); o_pl_layers = fieldOff(K_Player, "locomotionEnabledLayers");
@@ -396,7 +399,7 @@ enum Cyc { Y_MENUMODE, Y_SPAGE, Y_PULLBTN, Y_PULLSPD, Y_SPEEDM, Y_AIMSTR, Y_AIMC
 struct Item { const char* label; const char* desc; Kind kind; int id; };
 struct Tab { const char* name; std::vector<Item> items; };
 static std::vector<Tab> g_tabs = {
-    {"COMBAT", {{"God mode", "Ignore damage and death on your client", K_TOGGLE, M_GOD}, {"Infinite ammo", "Rounds do not run out", K_TOGGLE, M_AMMO}, {"Heal now", "Refill your health", K_BUTTON, A_HEAL}, {"Spawn magazine", "Magazine in front of you", K_BUTTON, A_MAG}}},
+    {"COMBAT", {{"God mode", "Ignore damage and death on your client", K_TOGGLE, M_GOD}, {"Infinite ammo", "Rounds do not run out", K_TOGGLE, M_AMMO}, {"Rapid fire", "No cooldown between shots", K_TOGGLE, M_RAPID}, {"Infinite rockets", "Rockets never run out", K_TOGGLE, M_ROCKETS}, {"Heal now", "Refill your health", K_BUTTON, A_HEAL}, {"Spawn magazine", "Magazine in front of you", K_BUTTON, A_MAG}}},
     {"MOVE", {{"Speed boost", "Higher speed limit and jump", K_TOGGLE, M_SPEED}, {"Pull", "Hold grip: pulled where your hand points", K_TOGGLE, M_PULL}, {"Super jump", "Stronger jumps", K_TOGGLE, M_JUMP}, {"Long arms", "Reach further", K_TOGGLE, M_ARMS}, {"Noclip", "Walk through walls. Pair with Pull", K_TOGGLE, M_NOCLIP}}},
     {"PULL", {{"Pull", "Hold grip (lower trigger): pulled where hand points", K_TOGGLE, M_PULL}, {"Pull button", "Trigger or Grip (platforms use the other)", K_CYCLE, Y_PULLBTN}, {"Pull speed", "Slow / medium / fast", K_CYCLE, Y_PULLSPD}, {"Platforms", "Solid platform under a hand while held", K_TOGGLE, M_PLAT}, {"Speed amount", "x1.5 / x2 / x3", K_CYCLE, Y_SPEEDM}}},
     {"SPAWN", {{"Spawn heli", "Bring the helicopter to you", K_BUTTON, A_HELI}, {"Spawn car", "Bring the jeep to you", K_BUTTON, A_CAR}, {"Heli home", "Send helicopter back", K_BUTTON, A_HELI_HOME}, {"Car home", "Send jeep back", K_BUTTON, A_CAR_HOME}}},
@@ -729,7 +732,9 @@ static void tick() {
   if (fp_failed_f) { bool f = false; field_static_set_value(fp_failed_f, &f); }
   if (rm_outdated_off >= 0) { Obj rm = staticObj(K_RoomMgr, "<Instance>k__BackingField"); if (rm) *at<bool>(rm, rm_outdated_off) = false; }
   if (*MODS[M_GOD].on) { Obj w = staticObj(K_WarNet, "<Instance>k__BackingField"); if (w) { *at<float>(w, o_wn_health) = *at<float>(w, o_wn_max); } }
-  if (*MODS[M_AMMO].on) { static double nx = 0; if (nowSec() > nx) { nx = nowSec() + 0.5; Obj arr = findAll(K_Gun); for (int i = 0; arr && i < alen(arr); i++) { Obj g = ((Obj*)aptr(arr))[i]; if (g && *at<int>(g, o_gun_rounds) < 30) *at<int>(g, o_gun_rounds) = 30; if (g) *at<int>(g, o_gun_chamber) = 1; } } }
+  if (*MODS[M_AMMO].on || *MODS[M_RAPID].on) { static double nx = 0; if (nowSec() > nx) { nx = nowSec() + 0.3; Obj arr = findAll(K_Gun); for (int i = 0; arr && i < alen(arr); i++) { Obj g = ((Obj*)aptr(arr))[i]; if (!g) continue; if (*MODS[M_AMMO].on) { if (*at<int>(g, o_gun_rounds) < 30) *at<int>(g, o_gun_rounds) = 30; *at<int>(g, o_gun_chamber) = 1; } if (*MODS[M_RAPID].on && o_gun_firerate >= 0) *at<float>(g, o_gun_firerate) = 0.001f; } } }
+  if (*MODS[M_ROCKETS].on) { Field f = class_get_field_from_name(K_Gun, "RocketsLeft"); if (f) { int v = 99; field_static_set_value(f, &v); } }
+  if (*MODS[M_CAM].on && o_drone_refill >= 0) { Obj arr = findAll(K_Drones); for (int i = 0; arr && i < alen(arr); i++) { Obj d = ((Obj*)aptr(arr))[i]; if (d) *at<float>(d, o_drone_refill) = 999.f; } }
   applyPlayerNumbers(); applyNoclip();
   if (C.noclip) { Obj p = playerObj(); Obj rb = p ? *at<Obj>(p, o_pl_rb) : nullptr; if (rb && !(C.pull && (idxL > .7f || idxR > .7f || gripL > .7f || gripR > .7f))) { V3 z{0, 0, 0}; void* a[1] = {&z}; call(m_rbVelSet, rb, a); } }
   gameplayMods(); espUpdate(ct);
