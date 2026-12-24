@@ -108,6 +108,7 @@ static V3 norm(V3 a) { float l = len(a); return l > 1e-6f ? a * (1.f / l) : V3{0
 static V3 cross(V3 a, V3 b) { return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; }
 static Q4 qmul(Q4 a, Q4 b) { return {a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y, a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x, a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w, a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z}; }
 static Q4 qyaw(float rad) { return {0, sinf(rad * .5f), 0, cosf(rad * .5f)}; }
+static Q4 qaxang(V3 axis, float rad) { float s = sinf(rad * .5f); return {axis.x * s, axis.y * s, axis.z * s, cosf(rad * .5f)}; }
 static V3 qrot(Q4 q, V3 v) { V3 u{q.x, q.y, q.z}; V3 t = cross(u, v) * 2.f; return v + t * q.w + cross(u, t); }
 static Q4 qfromto(V3 a, V3 b) {  // shortest rotation a->b (unit vectors)
   float d = dot(a, b); if (d > 0.99999f) return {0, 0, 0, 1};
@@ -389,7 +390,7 @@ static const int SW = 800, SH = 560; static const float PANEL_W = 0.88f, PANEL_H
 static float g_pw = PANEL_W, g_ph = PANEL_H;
 static Surf g_surf; static Quad g_panel, g_fingerQ[2], g_fingerQHot[2];
 static bool g_open = false, g_dirty = true, g_bootDone = false; static double g_openAt = 0, g_bootStart = 0;
-static V3 g_pc; static float g_pyaw = 0; static V3 g_pn, g_pr;   // panel centre, yaw, normal(to viewer), right
+static V3 g_pc; static float g_pyaw = 0; static V3 g_pn, g_pr, g_pu;   // panel centre, yaw, normal(to viewer), right, up
 static int g_tab = 0, g_hover = -1; static std::string g_desc = "Poke with the circled fingertip.";
 static const uint32_t COL_BG = RGBA(10, 12, 20, 238), COL_ACC = RGBA(0, 229, 255), COL_ON = RGBA(46, 230, 120), COL_OFF = RGBA(90, 98, 120),
                       COL_TXT = RGBA(225, 232, 245), COL_DIM = RGBA(130, 140, 165), COL_BAD = RGBA(255, 80, 80), COL_ROW = RGBA(24, 28, 44, 255), COL_HOT = RGBA(0, 90, 120, 255);
@@ -547,22 +548,31 @@ static bool viewPose(V3& pos, V3& fwd) {
 static void placePanel() {
   V3 c, f; if (!viewPose(c, f)) { vlog("placePanel: no view pose"); return; } f.y = 0; if (len(f) < 0.2f) f = V3{0, 0, 1}; f = norm(f);
   g_pyaw = atan2f(f.x, f.z); g_pc = c + f * 0.85f; g_pc.y = c.y - 0.04f; Q4 q = qyaw(g_pyaw);
-  g_pn = qrot(q, V3{0, 0, -1}); g_pr = qrot(q, V3{1, 0, 0});
+  g_pn = qrot(q, V3{0, 0, -1}); g_pr = qrot(q, V3{1, 0, 0}); g_pu = V3{0, 1, 0};
   g_pw = PANEL_W; g_ph = PANEL_H; setPos(g_panel.tr, g_pc); setRot(g_panel.tr, q); setScale(g_panel.tr, V3{g_pw, g_ph, 1});
   vlog("panel placed at (%.2f,%.2f,%.2f) yaw=%.2f", g_pc.x, g_pc.y, g_pc.z, g_pyaw);
 }
 static bool g_wristPlacedOnce = false; static int g_wristFails = 0;
 static void followWrist() {
-  Obj lh = handT(1); Obj rig = localRig(); Obj head = (rig && o_rig_head >= 0) ? *at<Obj>(rig, o_rig_head) : nullptr;
-  if (!lh || !alive(head)) { if (++g_wristFails == 30) vlog("wrist mode: no hand/head"); if (!g_wristPlacedOnce) placePanel(); return; }
-  V3 H = posOf(lh), E = posOf(head);
-  V3 toHead = norm(E - H); V3 target = H + toHead * 0.08f + V3{0, 0.10f, 0};
-  float k = g_wristPlacedOnce ? 0.35f : 1.f; g_pc = g_pc + (target - g_pc) * k;
-  V3 f = norm(E - g_pc); f.y = 0; if (len(f) < 0.01f) f = V3{0, 0, 1}; f = norm(f);
-  g_pyaw = atan2f(f.x, f.z); Q4 q = qyaw(g_pyaw);
-  g_pn = qrot(q, V3{0, 0, -1}); g_pr = qrot(q, V3{1, 0, 0}); g_pw = 0.42f; g_ph = 0.30f;
+  Obj lh = handT(1);
+  if (!lh) { if (++g_wristFails == 30) vlog("wrist mode: no hand"); if (!g_wristPlacedOnce) placePanel(); return; }
+  Q4 hr = rotOf(lh);
+  // watch-style: menu sits on back of hand, faces up from wrist
+  // hand local Y = up from controller top, rotate quad so its face (-Z) aligns with hand Y
+  Q4 tilt = qaxang(V3{1, 0, 0}, 1.5708f); // +90° X: maps quad -Z to hand +Y
+  Q4 q = qmul(hr, tilt);
+  V3 up = qrot(hr, V3{0, 1, 0}); // hand up = menu normal direction
+  V3 fwd = qrot(hr, V3{0, 0, 1}); // hand forward = toward fingers
+  V3 H = posOf(lh);
+  V3 target = H + up * 0.06f + fwd * (-0.02f); // slightly above wrist, back toward arm
+  float k = g_wristPlacedOnce ? 0.30f : 1.f;
+  g_pc = g_pc + (target - g_pc) * k;
+  g_pn = norm(qrot(q, V3{0, 0, -1})); // panel normal (points up from wrist)
+  g_pr = norm(qrot(q, V3{1, 0, 0})); // panel right
+  g_pu = norm(qrot(q, V3{0, 1, 0})); // panel up (toward fingers)
+  g_pw = 0.32f; g_ph = 0.24f;
   setPos(g_panel.tr, g_pc); setRot(g_panel.tr, q); setScale(g_panel.tr, V3{g_pw, g_ph, 1});
-  if (!g_wristPlacedOnce) { vlog("wrist menu: hand=(%.2f,%.2f,%.2f) head=(%.2f,%.2f,%.2f)", H.x, H.y, H.z, E.x, E.y, E.z); g_wristPlacedOnce = true; }
+  if (!g_wristPlacedOnce) { vlog("wrist menu: watch-style hand=(%.2f,%.2f,%.2f)", H.x, H.y, H.z); g_wristPlacedOnce = true; }
 }
 static void setGuiZ() { if (m_glob) { float v = 8.f; void* a[2] = {str("unity_GUIZTestMode"), &v}; call(m_glob, nullptr, a); } }
 static void openMenu() { if (!g_panel.go) return; g_wristPlacedOnce = false; if (C.menuMode == 0) followWrist(); else placePanel(); goActive(g_panel.go, true); g_open = true; g_dirty = true; g_openAt = nowSec(); setGuiZ(); }
@@ -643,8 +653,8 @@ static void updatePoke(Obj camT) {
   for (int h = 0; h < 2; h++) {  // h: 0 right, 1 left
     bool allowed = C.menuMode == 0 ? (h == 0) : (C.pokeHand == 2 || C.pokeHand == h); V3 tip; bool have = allowed && fingerTip(h == 1, tip);
     if (!have) { if (g_ringQ[h].go) { goActive(g_ringQ[h].go, false); goActive(g_ringHotQ[h].go, false); } g_tipDown[h] = false; continue; }
-    V3 rel = tip - g_pc; float depth = dot(rel, g_pn), lx = dot(rel, g_pr), ly = rel.y; static bool seen[2] = {false, false}; if (!seen[h]) { seen[h] = true; vlog("finger tip tracked (hand %d) at (%.2f,%.2f,%.2f)", h, tip.x, tip.y, tip.z); } float px = (lx / g_pw + .5f) * SW, py = (.5f - ly / g_ph) * SH;
-    bool near = depth < 0.07f && depth > -0.07f && px >= 0 && px < SW && py >= 0 && py < SH; bool down = near && depth < 0.015f;
+    V3 rel = tip - g_pc; float depth = dot(rel, g_pn), lx = dot(rel, g_pr), ly = dot(rel, g_pu); static bool seen[2] = {false, false}; if (!seen[h]) { seen[h] = true; vlog("finger tip tracked (hand %d) at (%.2f,%.2f,%.2f) depth=%.3f lx=%.3f ly=%.3f", h, tip.x, tip.y, tip.z, depth, lx, ly); } float px = (lx / g_pw + .5f) * SW, py = (.5f - ly / g_ph) * SH;
+    bool near = fabsf(depth) < 0.09f && px >= 0 && px < SW && py >= 0 && py < SH; bool down = near && fabsf(depth) < 0.025f;
     int hv = near ? hitTest(px, py) : -1; if (hv >= 0) newHover = hv;
     if (down && !g_tipDown[h] && hv != -999 && nowSec() > g_nextClick) { clickId(hv); g_nextClick = nowSec() + 0.30; }
     g_tipDown[h] = down; anyTip[h] = true;
