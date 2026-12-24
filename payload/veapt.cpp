@@ -189,14 +189,14 @@ static bool xHeld() {
 static float callF(Obj o, Meth m) { return unboxed<float>(call(m, o, nullptr)); }
 
 // ------------------------------------------------------------------ game classes / field offsets (names from the v1.9 dump)
-static Klass K_WarNet, K_Gun, K_Drones, K_Player, K_Rig, K_GameMenu, K_Vehicles, K_Vehicle, K_Armory, K_Remote;
+static Klass K_WarNet, K_Gun, K_Drones, K_Player, K_Rig, K_GameMenu, K_Vehicles, K_Vehicle, K_Armory, K_Remote, K_FairPlay;
 static int o_wn_health, o_wn_dead, o_wn_max, o_gun_rounds, o_gun_chamber, o_pl_vlimit, o_pl_jspeed, o_pl_jmult, o_pl_arm, o_pl_head, o_pl_body, o_pl_rb,
     o_pl_layers, o_pl_lh, o_pl_rh, o_gm_rig, o_rig_read, o_veh_all, o_v_dead, o_v_health, o_v_max, o_rp_head, o_rig_head, o_rig_lc, o_rig_rc, o_rig_lt, o_rig_rt;
 static Meth g_rigGetL, g_rigGetR, g_rigIdxL, g_rigIdxR, g_rigTip, g_vehFloor, g_spawnMag, g_vehReset;
 static bool resolveGame() {
   K_WarNet = klass("", "WarNet"); K_Gun = klass("", "Gun"); K_Drones = klass("", "Drones"); K_Player = klass("GorillaLocomotion", "Player");
   K_Rig = klass("", "GorillaBodyRig"); K_GameMenu = klass("", "GameMenu"); K_Vehicles = klass("", "Vehicles"); K_Vehicle = klass("", "Vehicle");
-  K_Armory = klass("", "Armory"); K_Remote = klass("", "RemotePlayer");
+  K_Armory = klass("", "Armory"); K_Remote = klass("", "RemotePlayer"); K_FairPlay = klass("", "FairPlay");
   o_wn_health = fieldOff(K_WarNet, "health"); o_wn_dead = fieldOff(K_WarNet, "dead"); o_wn_max = fieldOff(K_WarNet, "maxHealth");
   o_gun_rounds = fieldOff(K_Gun, "rounds"); o_gun_chamber = fieldOff(K_Gun, "chamber");
   o_pl_vlimit = fieldOff(K_Player, "velocityLimit"); o_pl_jspeed = fieldOff(K_Player, "maxJumpSpeed"); o_pl_jmult = fieldOff(K_Player, "jumpMultiplier");
@@ -703,6 +703,10 @@ static void tick() {
   if (!g_ready) return; makeObjectsOnce(); float t = nowU(); if (t == g_lastT) return; g_lastT = t; if (g_ticks++ == 0) vlog("first tick: the game scene is live");
   Obj cm = camMain(); if (!cm) return; Obj ct = trOf(cm); if (!ct) return;
   readInput();
+  // keep FairPlay.Failed false every frame (Begin may have already set it before our patches landed)
+  static Field fp_failed_f = nullptr; static bool fp_init = false;
+  if (!fp_init && K_FairPlay) { fp_init = true; fp_failed_f = class_get_field_from_name(K_FairPlay, "<Failed>k__BackingField"); }
+  if (fp_failed_f) { bool f = false; field_static_set_value(fp_failed_f, &f); }
   if (*MODS[M_GOD].on) { Obj w = staticObj(K_WarNet, "<Instance>k__BackingField"); if (w) { *at<float>(w, o_wn_health) = *at<float>(w, o_wn_max); } }
   if (*MODS[M_AMMO].on) { static double nx = 0; if (nowSec() > nx) { nx = nowSec() + 0.5; Obj arr = findAll(K_Gun); for (int i = 0; arr && i < alen(arr); i++) { Obj g = ((Obj*)aptr(arr))[i]; if (g && *at<int>(g, o_gun_rounds) < 30) *at<int>(g, o_gun_rounds) = 30; if (g) *at<int>(g, o_gun_chamber) = 1; } } }
   applyPlayerNumbers(); applyNoclip();
@@ -778,6 +782,19 @@ static void worker() {
   g_ready = true;
   bool hk = hookMethod(K_WarNet, "Update", (void*)h_wn_update, o_wn_update); hk |= hookMethod(K_Rig, "LateUpdate", (void*)h_rig_late, o_rig_late);
   bool ga = hookMethod(K_Gun, "Update", (void*)h_gun_update, o_gun_update); vlog("hooks: tick=%d aim=%d", hk, ga); g_stage[3] = hk ? 1 : 2;
+  // FairPlay: the game checks the APK signature and scans /proc/self/maps.
+  // A re-signed APK and our proxy lib trip it. Patch the checks and clear the flag.
+  if (K_FairPlay) {
+    Patch fp_update, fp_begin, fp_look, fp_checkfolder, fp_checkphone;
+    patchSet(fp_update, method(K_FairPlay, "Update", 0), true, {A64_RET});
+    patchSet(fp_begin, method(K_FairPlay, "Begin", 0), true, {A64_RET});
+    patchSet(fp_look, method(K_FairPlay, "LookAround", 0), true, {A64_RET});
+    patchSet(fp_checkfolder, method(K_FairPlay, "CheckFolder", 1), true, {A64_MOV_W0_1, A64_RET});
+    patchSet(fp_checkphone, method(K_FairPlay, "CheckPhone", 1), true, {A64_MOV_W0_1, A64_RET});
+    Field fp_failed = class_get_field_from_name(K_FairPlay, "<Failed>k__BackingField");
+    if (fp_failed) { bool f = false; field_static_set_value(fp_failed, &f); vlog("FairPlay.Failed cleared"); }
+    vlog("FairPlay patched (update/begin/look/checks)");
+  } else vlog("FairPlay class not found (no anti-cheat to patch)");
   // create the menu surface lazily on the main thread (first tick) is safer, but quads only need Unity calls from an attached thread:
   // we create them from the first tick instead
   for (;;) { sleep(10); installCrashHandler(); vlog("alive ticks=%d open=%d boot=%d", g_ticks.load(), (int)g_open, (int)g_bootShown); }
