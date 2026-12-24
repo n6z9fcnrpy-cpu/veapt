@@ -17,7 +17,7 @@ COMBAT (god mode, infinite ammo, heal, magazine) - MOVE (speed, super jump, long
 ## Soundboard
 Put 16-bit PCM `.wav` files in `/sdcard/VEAPT/sounds` (or your Downloads), press **Sounds** in the loader, then open the **SOUNDS** tab in the menu. Plays on your own headset only.
 
-## If something fails, tell the developer one of
+## If something fails, report one of
 `NO ROOT` - the last `[n/7]` step shown - `ERROR: ...` line - `NO MENU` - `[FAIL] <stage>` on the boot screen - `CRASH ON START` - `<mod name> DOES NOTHING` - `CAN'T CONNECT`.
 
 ## Show log
