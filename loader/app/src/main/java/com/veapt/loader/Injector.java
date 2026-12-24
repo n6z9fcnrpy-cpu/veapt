@@ -65,17 +65,28 @@ final class Injector {
   /** mods=false: re-sign the untouched original only (diagnostic: does the game load without VEAPT inside it?). */
   void inject(boolean mods) throws Exception {
     if (!checkRoot()) return;
-    String src; try { src = ctx.getPackageManager().getApplicationInfo(PKG, 0).sourceDir; } catch (PackageManager.NameNotFoundException e) { log.say("TheNeverEndingWar (" + PKG + ") is not installed."); return; }
-    log.say("game apk: " + src); log.say("[1/7] backing up original apk + save data to " + DIR);
-    run("mkdir -p " + DIR + "/backup"); String uid = run("stat -c %u /data/data/" + PKG).trim();
-    run("[ -f " + DIR + "/original.apk ] || cp " + src + " " + DIR + "/original.apk");
-    run("tar -C /data/data -cf " + DIR + "/backup/data.tar " + PKG + " 2>/dev/null || cp -a /data/data/" + PKG + " " + DIR + "/backup/data_dir");
-    run("mkdir -p " + DIR + "/backup/ext && { [ -d /sdcard/Android/data/" + PKG + " ] && cp -a /sdcard/Android/data/" + PKG + " " + DIR + "/backup/ext/ || true; }");
-    run("[ -s " + DIR + "/backup/data.tar ] || [ -d " + DIR + "/backup/data_dir ]");  // refuse to uninstall without a backup
+    boolean gameInstalled = true;
+    String src; try { src = ctx.getPackageManager().getApplicationInfo(PKG, 0).sourceDir; } catch (PackageManager.NameNotFoundException e) { src = null; gameInstalled = false; }
+    if (!gameInstalled) {
+      boolean hasBackup = run("[ -f " + DIR + "/original.apk ] && echo y || echo n").trim().contains("y");
+      if (!hasBackup) { log.say("TheNeverEndingWar (" + PKG + ") is not installed and no backup exists. Install the game first."); return; }
+      log.say("Game not installed but backup found — will patch and install from backup.");
+    } else {
+      log.say("game apk: " + src);
+    }
+    log.say("[1/7] backing up original apk + save data to " + DIR);
+    run("mkdir -p " + DIR + "/backup");
+    if (gameInstalled) {
+      String uid = run("stat -c %u /data/data/" + PKG).trim();
+      run("[ -f " + DIR + "/original.apk ] || cp " + src + " " + DIR + "/original.apk");
+      run("tar -C /data/data -cf " + DIR + "/backup/data.tar " + PKG + " 2>/dev/null || cp -a /data/data/" + PKG + " " + DIR + "/backup/data_dir");
+      run("mkdir -p " + DIR + "/backup/ext && { [ -d /sdcard/Android/data/" + PKG + " ] && cp -a /sdcard/Android/data/" + PKG + " " + DIR + "/backup/ext/ || true; }");
+    }
     log.say("[2/7] reading payload"); byte[] payload; try (InputStream in = ctx.getAssets().open("libmain.so")) { ByteArrayOutputStream b = new ByteArrayOutputStream(); byte[] x = new byte[65536]; int r; while ((r = in.read(x)) > 0) b.write(x, 0, r); payload = b.toByteArray(); }
     File work = new File(ctx.getFilesDir(), "work"); work.mkdirs(); File in = new File(work, "game.apk"), patched = new File(work, "patched.apk"), signed = new File(work, "signed.apk");
-    String from = run("[ -f " + DIR + "/original.apk ] && echo y || echo n").contains("y") ? DIR + "/original.apk" : src;   // always build from the untouched original
-    log.say("[3/7] copying " + (from.equals(src) ? "installed" : "original") + " game apk"); run("cp " + from + " " + in.getPath() + " && chmod 666 " + in.getPath());
+    boolean hasOrig = run("[ -f " + DIR + "/original.apk ] && echo y || echo n").trim().contains("y");
+    String from = hasOrig ? DIR + "/original.apk" : src;
+    log.say("[3/7] copying " + (hasOrig ? "original backup" : "installed") + " game apk"); run("cp " + from + " " + in.getPath() + " && chmod 666 " + in.getPath());
     if (mods) { log.say("[4/7] patching (adds VEAPT payload)"); ApkPatcher.patch(in, patched, payload); } else { log.say("[4/7] TEST MODE: no VEAPT inside, original game only"); java.nio.file.Files.copy(in.toPath(), patched.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING); }
     log.say("[5/7] signing with this headset's VEAPT key"); loadKey();
     ApkSigner.SignerConfig sc = new ApkSigner.SignerConfig.Builder("veapt", key, Collections.singletonList(cert)).build();
@@ -84,10 +95,13 @@ final class Injector {
     run("cp " + signed.getPath() + " " + TMP + "/veapt.apk && chmod 644 " + TMP + "/veapt.apk"); run("am force-stop " + PKG + " || true"); run("pm uninstall " + PKG + " || true");
     String out; try { out = run("pm install -r -d " + TMP + "/veapt.apk"); } catch (IOException e) { log.say("install-over failed, force removing and retrying..."); run("rm -rf /data/data/" + PKG + " /data/app/*" + PKG + "* || true"); run("pm uninstall " + PKG + " || true"); out = run("pm install " + TMP + "/veapt.apk"); } log.say(out.trim());
     log.say("[7/7] restoring save data");
-    String nuid = run("stat -c %u /data/data/" + PKG).trim();
-    run("[ -f " + DIR + "/backup/data.tar ] && tar -C /data/data -xf " + DIR + "/backup/data.tar || cp -a " + DIR + "/backup/data_dir/. /data/data/" + PKG + "/");
-    run("chown -R " + nuid + ":" + nuid + " /data/data/" + PKG + " && restorecon -R /data/data/" + PKG + " || true");
-    run("[ -d " + DIR + "/backup/ext/" + PKG + " ] && cp -a " + DIR + "/backup/ext/" + PKG + " /sdcard/Android/data/ || true");
+    boolean hasData = run("[ -s " + DIR + "/backup/data.tar ] || [ -d " + DIR + "/backup/data_dir ] && echo y || echo n").trim().contains("y");
+    if (hasData) {
+      String nuid = run("stat -c %u /data/data/" + PKG).trim();
+      run("[ -f " + DIR + "/backup/data.tar ] && tar -C /data/data -xf " + DIR + "/backup/data.tar || cp -a " + DIR + "/backup/data_dir/. /data/data/" + PKG + "/");
+      run("chown -R " + nuid + ":" + nuid + " /data/data/" + PKG + " && restorecon -R /data/data/" + PKG + " || true");
+      run("[ -d " + DIR + "/backup/ext/" + PKG + " ] && cp -a " + DIR + "/backup/ext/" + PKG + " /sdcard/Android/data/ || true");
+    } else { log.say("no save data to restore (fresh install)"); }
     run("rm -f " + TMP + "/veapt.apk"); log.say(mods ? "DONE. Launch the game. Hold X + the top (index) trigger to open VEAPT." : "DONE (TEST MODE, no mods inside). Launch the game and tell me: does it get past loading? YES or NO.");  log.say("Log: /sdcard/Android/data/" + PKG + "/files/veapt.log");
   }
   void sounds() throws Exception {
