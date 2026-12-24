@@ -193,7 +193,7 @@ static bool xHeld() {
 static float callF(Obj o, Meth m) { return unboxed<float>(call(m, o, nullptr)); }
 
 // ------------------------------------------------------------------ game classes / field offsets (names from the v1.9 dump)
-static Klass K_WarNet, K_Gun, K_Drones, K_Player, K_Rig, K_GameMenu, K_Vehicles, K_Vehicle, K_Armory, K_Remote, K_FairPlay, K_RoomMgr, K_GunHands;
+static Klass K_WarNet, K_Gun, K_Drones, K_Player, K_Rig, K_GameMenu, K_Vehicles, K_Vehicle, K_Armory, K_Remote, K_FairPlay, K_RoomMgr, K_GunHands, K_VoiceCapture, K_VoiceCodec;
 static int o_wn_health, o_wn_dead, o_wn_max, o_gun_rounds, o_gun_chamber, o_gun_firerate, o_drone_refill, o_pl_vlimit, o_pl_jspeed, o_pl_jmult, o_pl_arm, o_pl_head, o_pl_body, o_pl_rb,
     o_pl_layers, o_pl_lh, o_pl_rh, o_gm_rig, o_rig_read, o_veh_all, o_v_dead, o_v_health, o_v_max, o_rp_head, o_rig_head, o_rig_lc, o_rig_rc, o_rig_lt, o_rig_rt;
 static Meth g_rigGetL, g_rigGetR, g_rigIdxL, g_rigIdxR, g_rigTip, g_vehFloor, g_spawnMag, g_vehReset, g_makePersonal, g_ghGive;
@@ -201,6 +201,7 @@ static bool resolveGame() {
   K_WarNet = klass("", "WarNet"); K_Gun = klass("", "Gun"); K_Drones = klass("", "Drones"); K_Player = klass("GorillaLocomotion", "Player");
   K_Rig = klass("", "GorillaBodyRig"); K_GameMenu = klass("", "GameMenu"); K_Vehicles = klass("", "Vehicles"); K_Vehicle = klass("", "Vehicle");
   K_Armory = klass("", "Armory"); K_Remote = klass("", "RemotePlayer"); K_FairPlay = klass("", "FairPlay"); K_RoomMgr = klass("", "RoomManager"); K_GunHands = klass("", "GunHands");
+  K_VoiceCapture = klass("", "VoiceCapture"); K_VoiceCodec = klass("", "VoiceCodec");
   o_wn_health = fieldOff(K_WarNet, "health"); o_wn_dead = fieldOff(K_WarNet, "dead"); o_wn_max = fieldOff(K_WarNet, "maxHealth");
   o_gun_rounds = fieldOff(K_Gun, "rounds"); o_gun_chamber = fieldOff(K_Gun, "chamber"); o_gun_firerate = fieldOff(K_Gun, "fireRate");
   o_drone_refill = fieldOff(K_Drones, "refill");
@@ -348,6 +349,12 @@ static void text(Surf& s, int x, int y, const char* t, float sc, uint32_t c) {
 }
 
 
+// forward declarations for voice injection
+static void* g_origTryTakeFn = nullptr;
+static int o_vc_frames = -1, o_vc_transmitting = -1;
+static std::atomic<bool> g_voiceInject{false};
+static void voiceInjectStart(int clipIdx);
+
 // ------------------------------------------------------------------ soundboard (local playback only, WAV PCM16)
 struct Clip { std::string name; std::vector<int16_t> pcm; int ch = 2; int rate = 48000; };
 struct Voice { const Clip* c = nullptr; double pos = 0; double step = 1; };
@@ -383,8 +390,86 @@ static void soundsScan() {
 static void soundPlay(int i) {
   if (i < 0 || i >= (int)g_clips.size() || !audioStart()) return; Clip* c = g_clips[i]; while (g_vlock.test_and_set()) {}
   for (auto& v : g_voices) if (!v.c) { v.pos = 0; v.step = (double)c->rate / g_outRate; v.c = c; break; } g_vlock.clear();
+  if (g_origTryTakeFn) voiceInjectStart(i);
 }
-static void soundStop() { while (g_vlock.test_and_set()) {} for (auto& v : g_voices) v.c = nullptr; g_vlock.clear(); }
+static void soundStop() { while (g_vlock.test_and_set()) {} for (auto& v : g_voices) v.c = nullptr; g_vlock.clear(); g_voiceInject = false; }
+
+// ------------------------------------------------------------------ voice injection (soundboard → all players via VoiceCapture)
+static const int VOICE_RATE = 16000, VOICE_FRAME = 640;
+static float g_voiceBuf[VOICE_FRAME]; static int g_voiceFill = 0;
+static double g_voiceSrcPos = 0; static int g_voiceClipIdx = -1;
+
+static void voiceFillFrame() {
+  if (g_voiceClipIdx < 0 || g_voiceClipIdx >= (int)g_clips.size()) { g_voiceInject = false; return; }
+  Clip* c = g_clips[g_voiceClipIdx]; if (!c) { g_voiceInject = false; return; }
+  size_t n = c->pcm.size() / c->ch; double step = (double)c->rate / VOICE_RATE;
+  for (int i = g_voiceFill; i < VOICE_FRAME; i++) {
+    size_t idx = (size_t)g_voiceSrcPos;
+    if (idx >= n) { g_voiceInject = false; g_voiceClipIdx = -1; g_voiceFill = i; return; }
+    float s;
+    if (c->ch == 1) s = c->pcm[idx] / 32768.f;
+    else s = (c->pcm[idx*2] + c->pcm[idx*2+1]) / 65536.f;
+    g_voiceBuf[i] = s;
+    g_voiceSrcPos += step;
+  }
+  g_voiceFill = VOICE_FRAME;
+}
+
+static int imaStepTable[89] = {7,8,9,10,11,12,13,14,16,17,19,21,23,25,28,31,34,37,41,45,50,55,60,66,73,80,88,97,107,118,130,143,157,173,190,209,230,253,279,307,337,371,408,449,494,544,598,658,724,796,876,963,1060,1166,1282,1411,1552,1707,1878,2066,2272,2499,2749,3024,3327,3660,4026,4428,4871,5358,5894,6484,7132,7845,8630,9493,10442,11487,12635,13899,15289,16818,18500,20350,22385,24623,27086,29794,32767};
+static int imaIndexTable[16] = {-1,-1,-1,-1,2,4,6,8,-1,-1,-1,-1,2,4,6,8};
+
+static int imaEncode(float sample, int& predictor, int& index) {
+  int s = (int)(sample * 32768.f); if (s > 32767) s = 32767; if (s < -32768) s = -32768;
+  int step = imaStepTable[index], diff = s - predictor;
+  int code = 0; if (diff < 0) { code = 8; diff = -diff; }
+  if (diff >= step) { code |= 4; diff -= step; } step >>= 1;
+  if (diff >= step) { code |= 2; diff -= step; } step >>= 1;
+  if (diff >= step) { code |= 1; }
+  step = imaStepTable[index];
+  int d = step >> 3;
+  if (code & 4) d += step;
+  if (code & 2) d += step >> 1;
+  if (code & 1) d += step >> 2;
+  if (code & 8) predictor -= d; else predictor += d;
+  if (predictor > 32767) predictor = 32767; if (predictor < -32768) predictor = -32768;
+  index += imaIndexTable[code]; if (index < 0) index = 0; if (index > 88) index = 88;
+  return code;
+}
+
+typedef bool (*TryTakeFn)(void* self, Obj* encoded, void* mi);
+static bool hookedTryTake(void* self, Obj* encoded, void* mi) {
+  if (g_voiceInject && g_voiceFill < VOICE_FRAME) voiceFillFrame();
+  if (g_voiceInject && g_voiceFill >= VOICE_FRAME) {
+    int pred = 0, idx = 0;
+    int byteCount = VOICE_FRAME / 2;
+    Obj ba = array_new(klass("System", "Byte"), byteCount); if (!ba) goto fallback;
+    { uint8_t* out = (uint8_t*)aptr(ba);
+      for (int i = 0; i < VOICE_FRAME; i += 2) {
+        int lo = imaEncode(g_voiceBuf[i], pred, idx);
+        int hi = imaEncode(g_voiceBuf[i+1], pred, idx);
+        out[i/2] = (uint8_t)((hi << 4) | (lo & 0xf));
+      }
+    }
+    if (encoded) *encoded = ba;
+    if (o_vc_transmitting >= 0) *at<bool>((Obj)self, o_vc_transmitting) = true;
+    g_voiceFill = 0;
+    return true;
+  }
+fallback:
+  return ((TryTakeFn)g_origTryTakeFn)(self, encoded, mi);
+}
+
+static void voiceInjectStart(int clipIdx) {
+  g_voiceClipIdx = clipIdx; g_voiceSrcPos = 0; g_voiceFill = 0; g_voiceInject = true;
+  vlog("voice inject start clip=%d", clipIdx);
+}
+static void hookVoiceCapture() {
+  if (!K_VoiceCapture) return;
+  o_vc_frames = fieldOff(K_VoiceCapture, "frames"); o_vc_transmitting = fieldOff(K_VoiceCapture, "<Transmitting>k__BackingField");
+  Meth tt = method(K_VoiceCapture, "TryTake", 1);
+  if (tt) { g_origTryTakeFn = *(void**)tt; *(void**)tt = (void*)hookedTryTake; vlog("VoiceCapture.TryTake hooked"); }
+  else vlog("VoiceCapture.TryTake not found");
+}
 
 // ------------------------------------------------------------------ menu
 static const int SW = 800, SH = 560; static const float PANEL_W = 0.88f, PANEL_H = 0.616f;
@@ -399,18 +484,33 @@ static const uint32_t COL_BG = RGBA(10, 12, 20, 238), COL_ACC = RGBA(0, 229, 255
 enum Kind { K_TOGGLE, K_BUTTON, K_CYCLE };
 enum Act { A_STOP, A_HEAL, A_HELI, A_CAR, A_HELI_HOME, A_CAR_HOME, A_MAG, A_RECENTER, A_PANIC, A_CLOSE, A_SPAWNGUN };
 enum Cyc { Y_MENUMODE, Y_SPAGE, Y_PULLBTN, Y_PULLSPD, Y_SPEEDM, Y_AIMSTR, Y_AIMCONE, Y_POKE, Y_GUNTYPE };
-static int g_gunType = 0;
+static int g_gunType = 0; static int g_gunCount = 0;
+static char g_gunNames[20][32] = {}; // cached gun names from Armory
+static void cacheGunNames() {
+  if (g_gunCount > 0) return;
+  Obj ar = staticObj(K_Armory, "<Instance>k__BackingField"); if (!ar) return;
+  int off = fieldOff(K_Armory, "guns"); if (off < 0) return;
+  Obj arr = *at<Obj>(ar, off); if (!arr) return;
+  int n = alen(arr); if (n > 20) n = 20; g_gunCount = n;
+  for (int i = 0; i < n; i++) {
+    Obj gun = ((Obj*)aptr(arr))[i]; if (!gun) { snprintf(g_gunNames[i], 32, "Gun %d", i); continue; }
+    int toff = fieldOff(K_Gun, "title"); Obj title = toff >= 0 ? *at<Obj>(gun, toff) : nullptr;
+    if (title) { int len = *at<int>(title, 0x10); uint16_t* ch = at<uint16_t>(title, 0x14); int j = 0; for (; j < len && j < 30; j++) g_gunNames[i][j] = (char)ch[j]; g_gunNames[i][j] = 0; }
+    else snprintf(g_gunNames[i], 32, "Gun %d", i);
+  }
+  vlog("cached %d gun names", n);
+}
 struct Item { const char* label; const char* desc; Kind kind; int id; };
 struct Tab { const char* name; std::vector<Item> items; };
 static std::vector<Tab> g_tabs = {
-    {"GUNS", {{"God mode", "Can't die", K_TOGGLE, M_GOD}, {"Inf ammo", "Ammo stays full", K_TOGGLE, M_AMMO}, {"Rapid fire", "Shoot faster", K_TOGGLE, M_RAPID}, {"Inf rockets", "Unlimited rockets", K_TOGGLE, M_ROCKETS}, {"Heal", "Full health now", K_BUTTON, A_HEAL}, {"Spawn mag", "Drop a magazine", K_BUTTON, A_MAG}, {"Spawn gun", "Drop a gun in front of you", K_BUTTON, A_SPAWNGUN}, {"Gun type", "Which gun to spawn", K_CYCLE, Y_GUNTYPE}}},
+    {"GUNS", {{"God mode", "Can't die", K_TOGGLE, M_GOD}, {"Inf ammo", "Ammo stays full", K_TOGGLE, M_AMMO}, {"Rapid fire", "Shoot faster", K_TOGGLE, M_RAPID}, {"Inf rockets", "Unlimited rockets", K_TOGGLE, M_ROCKETS}, {"Drone no CD", "Drone never runs out", K_TOGGLE, M_CAM}, {"Heal", "Full health now", K_BUTTON, A_HEAL}}},
     {"MOVE", {{"Speed", "Move faster", K_TOGGLE, M_SPEED}, {"Fly", "Hold grip to fly", K_TOGGLE, M_PULL}, {"Jump+", "Higher jumps", K_TOGGLE, M_JUMP}, {"Long arms", "Longer reach", K_TOGGLE, M_ARMS}, {"Noclip", "Through walls", K_TOGGLE, M_NOCLIP}, {"Platforms", "Air platforms under hands", K_TOGGLE, M_PLAT}}},
     {"FLY", {{"Fly", "Hold grip to fly where you point", K_TOGGLE, M_PULL}, {"Button", "Trigger or Grip", K_CYCLE, Y_PULLBTN}, {"Speed", "How fast", K_CYCLE, Y_PULLSPD}, {"Move speed", "Ground speed multiplier", K_CYCLE, Y_SPEEDM}}},
-    {"SPAWN", {{"Helicopter", "Bring heli to you", K_BUTTON, A_HELI}, {"Jeep", "Bring jeep to you", K_BUTTON, A_CAR}, {"Heli home", "Send heli back", K_BUTTON, A_HELI_HOME}, {"Jeep home", "Send jeep back", K_BUTTON, A_CAR_HOME}, {"Spawn gun", "Drop a gun", K_BUTTON, A_SPAWNGUN}, {"Gun type", "Cycle gun type", K_CYCLE, Y_GUNTYPE}}},
+    {"SPAWN", {{"Spawn gun", "Drop a gun in front of you", K_BUTTON, A_SPAWNGUN}, {"Gun type", "Cycle which gun", K_CYCLE, Y_GUNTYPE}, {"Spawn mag", "Drop a magazine", K_BUTTON, A_MAG}, {"Helicopter", "Bring heli to you", K_BUTTON, A_HELI}, {"Jeep", "Bring jeep to you", K_BUTTON, A_CAR}}},
     {"ESP", {{"Player markers", "See players through walls", K_TOGGLE, M_ESP}, {"Aim assist", "Auto-aim nudge", K_TOGGLE, M_AIM}, {"Aim strength", "How strong", K_CYCLE, Y_AIMSTR}, {"Aim cone", "How wide", K_CYCLE, Y_AIMCONE}}},
     {"SOUNDS", {}},
     {"ON", {}},
-    {"SETTINGS", {{"Menu mode", "Wrist or floating", K_CYCLE, Y_MENUMODE}, {"Poke hand", "Which hand pokes", K_CYCLE, Y_POKE}, {"Finger dot", "Dot on clicking finger", K_TOGGLE, M_FINGER}, {"Camera timer", "Drone timer stops", K_TOGGLE, M_CAM}, {"Re-center", "Move menu here", K_BUTTON, A_RECENTER}, {"All off", "Kill all mods", K_BUTTON, A_PANIC}, {"Close", "Hide menu", K_BUTTON, A_CLOSE}}},
+    {"SETTINGS", {{"Menu mode", "Wrist or floating", K_CYCLE, Y_MENUMODE}, {"Poke hand", "Which hand pokes", K_CYCLE, Y_POKE}, {"Finger dot", "Dot on clicking finger", K_TOGGLE, M_FINGER}, {"Re-center", "Move menu here", K_BUTTON, A_RECENTER}, {"All off", "Kill all mods", K_BUTTON, A_PANIC}, {"Close", "Hide menu", K_BUTTON, A_CLOSE}}},
 };
 
 static int g_spage = 0; static std::vector<std::string> g_sname;
@@ -432,12 +532,12 @@ static const char* cycText(int id, char* b, size_t n) {
     case Y_AIMSTR: snprintf(b, n, "%d%%", (int)(AIM_STRENGTH[C.aimStrength] * 100)); return b;
     case Y_AIMCONE: snprintf(b, n, "%d deg", (int)AIM_CONE[C.aimCone]); return b;
     case Y_POKE: { const char* t[] = {"RIGHT", "LEFT", "BOTH"}; return t[C.pokeHand]; }
-    case Y_GUNTYPE: snprintf(b, n, "Type %d", g_gunType); return b;
+    case Y_GUNTYPE: cacheGunNames(); if (g_gunCount > 0) snprintf(b, n, "%s", g_gunNames[g_gunType]); else snprintf(b, n, "Type %d", g_gunType); return b;
   } return "";
 }
 static void cycle(int id) {
   switch (id) { case Y_MENUMODE: C.menuMode ^= 1; g_desc = C.menuMode ? "Menu stays where you opened it" : "Menu follows your left wrist"; break; case Y_SPAGE: g_spage++; soundsRebuild(); break; case Y_PULLBTN: C.pullBtn ^= 1; break; case Y_PULLSPD: C.pullSpeed = (C.pullSpeed + 1) % 3; break; case Y_SPEEDM: C.speedMult = (C.speedMult + 1) % 3; break;
-    case Y_AIMSTR: C.aimStrength = (C.aimStrength + 1) & 3; break; case Y_AIMCONE: C.aimCone = (C.aimCone + 1) & 3; break; case Y_POKE: C.pokeHand = (C.pokeHand + 1) % 3; break; case Y_GUNTYPE: g_gunType = (g_gunType + 1) % 10; break; }
+    case Y_AIMSTR: C.aimStrength = (C.aimStrength + 1) & 3; break; case Y_AIMCONE: C.aimCone = (C.aimCone + 1) & 3; break; case Y_POKE: C.pokeHand = (C.pokeHand + 1) % 3; break; case Y_GUNTYPE: cacheGunNames(); g_gunType = (g_gunType + 1) % (g_gunCount > 0 ? g_gunCount : 10); break; }
   applyAll();
 }
 // layout
@@ -549,8 +649,8 @@ static bool viewPose(V3& pos, V3& fwd) {
 static void placePanel() {
   V3 c, f; if (!viewPose(c, f)) { vlog("placePanel: no view pose"); return; } f.y = 0; if (len(f) < 0.2f) f = V3{0, 0, 1}; f = norm(f);
   g_pyaw = atan2f(f.x, f.z); g_pc = c + f * 0.85f; g_pc.y = c.y - 0.04f; Q4 q = qyaw(g_pyaw);
-  g_pn = qrot(q, V3{0, 0, -1}); g_pr = qrot(q, V3{1, 0, 0}); g_pu = V3{0, 1, 0};
-  g_pw = PANEL_W; g_ph = PANEL_H; setPos(g_panel.tr, g_pc); setRot(g_panel.tr, q); setScale(g_panel.tr, V3{g_pw, g_ph, 1});
+  g_pn = qrot(q, V3{0, 0, -1}); g_pr = qrot(q, V3{-1, 0, 0}); g_pu = V3{0, 1, 0};
+  g_pw = PANEL_W; g_ph = PANEL_H; setPos(g_panel.tr, g_pc); setRot(g_panel.tr, q); setScale(g_panel.tr, V3{-g_pw, g_ph, 1});
   vlog("panel placed at (%.2f,%.2f,%.2f) yaw=%.2f", g_pc.x, g_pc.y, g_pc.z, g_pyaw);
 }
 static bool g_wristPlacedOnce = false; static int g_wristFails = 0;
@@ -572,10 +672,10 @@ static void followWrist() {
   Q4 tilt = qaxang(V3{1, 0, 0}, -0.61f); // ~35° forward tilt
   Q4 q = qmul(qy, tilt);
   g_pn = norm(qrot(q, V3{0, 0, -1}));
-  g_pr = norm(qrot(q, V3{1, 0, 0}));
+  g_pr = norm(qrot(q, V3{-1, 0, 0})); // negated: quad faces +Z so local X is flipped from viewer's perspective
   g_pu = norm(qrot(q, V3{0, 1, 0}));
   g_pw = 0.30f; g_ph = 0.22f;
-  setPos(g_panel.tr, g_pc); setRot(g_panel.tr, q); setScale(g_panel.tr, V3{g_pw, g_ph, 1});
+  setPos(g_panel.tr, g_pc); setRot(g_panel.tr, q); setScale(g_panel.tr, V3{-g_pw, g_ph, 1}); // neg X flips the quad face toward viewer
   if (!g_wristPlacedOnce) { vlog("wrist menu: hand=(%.2f,%.2f,%.2f) head=(%.2f,%.2f,%.2f) up=(%.2f,%.2f,%.2f)", H.x, H.y, H.z, E.x, E.y, E.z, up.x, up.y, up.z); g_wristPlacedOnce = true; }
 }
 static void setGuiZ() { if (m_glob) { float v = 8.f; void* a[2] = {str("unity_GUIZTestMode"), &v}; call(m_glob, nullptr, a); } }
@@ -873,6 +973,7 @@ static void worker() {
   g_ready = true;
   bool hk = hookMethod(K_WarNet, "Update", (void*)h_wn_update, o_wn_update); hk |= hookMethod(K_Rig, "LateUpdate", (void*)h_rig_late, o_rig_late);
   bool ga = hookMethod(K_Gun, "Update", (void*)h_gun_update, o_gun_update); vlog("hooks: tick=%d aim=%d", hk, ga); g_stage[3] = hk ? 1 : 2;
+  hookVoiceCapture();
   // FairPlay: the game checks the APK signature and scans /proc/self/maps.
   // A re-signed APK and our proxy lib trip it. Patch the checks and clear the flag.
   // Begin() already ran (RuntimeInitializeOnLoadMethod) so Failed may already be true.
