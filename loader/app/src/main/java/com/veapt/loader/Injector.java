@@ -121,7 +121,8 @@ final class Injector {
       {"Menu drawn", (raw.contains("frame uploaded")) ? "1" : "0"},
       {"Finger circle tracked", raw.contains("finger tip tracked") ? "1" : "0"},
       {"X button detected (press X in-game first)", raw.contains("X button seen via") ? "1" : "0"},
-      {"No crash", crashed ? "0" : "1"}};
+      {"No crash", crashed ? "0" : "1"},
+      {"Safe mode NOT triggered", raw.contains("SAFE MODE") ? "0" : "1"}};
     StringBuilder sb = new StringBuilder(); for (String[] r : q) sb.append(r[1].equals("1") ? "YES  " : "NO   ").append(r[0]).append('\n');
     if (crashed) { String c = ""; for (String l : raw.split("\n")) if (l.contains("CRASH sig=")) c = l.substring(l.indexOf("CRASH")).trim(); sb.append("\n").append(c).append('\n'); }
     if (raw.isEmpty()) sb.append("\n(no log yet - launch the game, wait a minute, press Show log again)\n");

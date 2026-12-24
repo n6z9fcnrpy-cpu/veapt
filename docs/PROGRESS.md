@@ -42,3 +42,7 @@ NO ROOT / [n/7] step / ERROR line / NO MENU / [FAIL] stage / CRASH ON START / <m
 - User: game crashed per log, finger circles gone, menu was world-locked but wanted it on the WRIST; saw boot screen but log said menu not drawn (log bug: boot frame not counted).
 - Added: wrist-attached menu (left hand) as default, Settings > Menu mode WRIST/WORLD; crash catcher in payload (logs INSIDE VEAPT vs game, pc/lr+module); session-only log parsing; REPORT CODE (VP-S.C.H.T.N.B.F.X.R.) in Show log; finger tip tracked log.
 - Decode REPORT CODE: S started, C classes ok, H hook ok, T game scene live, N Epic reachable, B menu/boot frame drawn, F finger tip tracked, X crash (0 none,1 game,2 VEAPT), R game running.
+
+## Update 21:20 (v1.7)
+- User: menu opens (X+index/backup both work) but did not follow the left wrist (cause: followWrist gave up when Player.leftHandTransform was null; now uses rig.leftController/leftHandTarget and retries); ESP crashed the game (added alive-checks + crash flag -> SAFE MODE turns all mods off on next launch so a crash cannot loop); Pull also in MOVE tab, Pull hands now from rig controllers.
+- Scope decision: the game has its own protection against modified installs. VEAPT is for offline/training use. We do NOT build any workaround for that protection (same line as no unbanner). "Loading into game" on the patched copy may be that protection; the fix is Restore original for online play.

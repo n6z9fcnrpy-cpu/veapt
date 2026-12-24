@@ -123,7 +123,7 @@ static double nowSec() { timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); retur
 // ------------------------------------------------------------------ Unity bindings (resolved once, by name)
 static Klass K_GO, K_Obj, K_Comp, K_Tr, K_Tex, K_Mat, K_Shader, K_Rend, K_Cam, K_Time, K_Coll, K_C32, K_RB;
 static Klass K_XRDevs, K_XRDev, K_XRUsages, K_XRC, K_BtnCtl, K_Input; static Meth m_xrcLeft, m_btnPressed, m_inpKey; static bool g_xSeen[3] = {false, false, false}; static Meth m_getDev, m_tryBool; static uint8_t g_usageX[32]; static bool g_xOk = false;
-static Meth m_texCtor4;
+static Meth m_texCtor4, m_alive;
 static Meth m_prim, m_goTr, m_goActive, m_goGetComp, m_goLayer, m_destroy, m_tget, m_pget, m_pset, m_rget, m_rset, m_sset, m_fwd, m_find,
     m_texCtor, m_texPix, m_texApply, m_matCtor, m_matTex, m_rendMat, m_shFind, m_timeU, m_camMain, m_collEn, m_rbVelSet, m_rbGrav, m_rbVelGet,
     m_glob;
@@ -143,6 +143,7 @@ static bool resolveUnity() {
   m_rendMat = method(K_Rend, "set_material", 1); m_shFind = method(K_Shader, "Find", 1); m_timeU = method(K_Time, "get_unscaledTime", 0);
   m_camMain = method(K_Cam, "get_main", 0); m_collEn = method(K_Coll, "set_enabled", 1);
   m_rbVelSet = method(K_RB, "set_linearVelocity", 1); m_rbVelGet = method(K_RB, "get_linearVelocity", 0); m_rbGrav = method(K_RB, "set_useGravity", 1);
+  m_alive = methodSig(K_Obj, "op_Implicit", {"UnityEngine.Object"});
   m_glob = methodSig(K_Shader, "SetGlobalFloat", {"System.String", "System.Single"});
   K_XRDevs = klass("UnityEngine.XR", "InputDevices"); K_XRDev = klass("UnityEngine.XR", "InputDevice"); K_XRUsages = klass("UnityEngine.XR", "CommonUsages");
   m_getDev = method(K_XRDevs, "GetDeviceAtXRNode", 1);
@@ -153,6 +154,7 @@ static bool resolveUnity() {
   vlog("X button input: %s", g_xOk ? "ok" : "UNAVAILABLE (falling back to grips+triggers)");
   return K_GO && K_Tr && K_Tex && K_Mat && m_prim && m_pget && m_pset && m_texCtor && m_texPix && m_texApply && m_matCtor && m_rendMat && m_timeU && m_camMain && m_tget;
 }
+static bool alive(Obj o) { if (!o) return false; if (!m_alive) return true; void* a[1] = {o}; Obj r = call(m_alive, nullptr, a); return r && unboxed<bool>(r); }
 static Obj trOf(Obj comp) { return call(m_tget, comp, nullptr); }
 static V3 posOf(Obj tr) { return unboxed<V3>(call(m_pget, tr, nullptr)); }
 static Q4 rotOf(Obj tr) { return unboxed<Q4>(call(m_rget, tr, nullptr), Q4{0, 0, 0, 1}); }
@@ -189,7 +191,7 @@ static float callF(Obj o, Meth m) { return unboxed<float>(call(m, o, nullptr)); 
 // ------------------------------------------------------------------ game classes / field offsets (names from the v1.9 dump)
 static Klass K_WarNet, K_Gun, K_Drones, K_Player, K_Rig, K_GameMenu, K_Vehicles, K_Vehicle, K_Armory, K_Remote;
 static int o_wn_health, o_wn_dead, o_wn_max, o_gun_rounds, o_gun_chamber, o_pl_vlimit, o_pl_jspeed, o_pl_jmult, o_pl_arm, o_pl_head, o_pl_body, o_pl_rb,
-    o_pl_layers, o_pl_lh, o_pl_rh, o_gm_rig, o_rig_read, o_veh_all, o_v_dead, o_v_health, o_v_max, o_rp_head, o_rig_head;
+    o_pl_layers, o_pl_lh, o_pl_rh, o_gm_rig, o_rig_read, o_veh_all, o_v_dead, o_v_health, o_v_max, o_rp_head, o_rig_head, o_rig_lc, o_rig_rc, o_rig_lt, o_rig_rt;
 static Meth g_rigGetL, g_rigGetR, g_rigIdxL, g_rigIdxR, g_rigTip, g_vehFloor, g_spawnMag, g_vehReset;
 static bool resolveGame() {
   K_WarNet = klass("", "WarNet"); K_Gun = klass("", "Gun"); K_Drones = klass("", "Drones"); K_Player = klass("GorillaLocomotion", "Player");
@@ -201,7 +203,7 @@ static bool resolveGame() {
   o_pl_arm = fieldOff(K_Player, "maxArmLength"); o_pl_head = fieldOff(K_Player, "headCollider"); o_pl_body = fieldOff(K_Player, "bodyCollider");
   o_pl_rb = fieldOff(K_Player, "playerRigidBody"); o_pl_layers = fieldOff(K_Player, "locomotionEnabledLayers");
   o_pl_lh = fieldOff(K_Player, "leftHandTransform"); o_pl_rh = fieldOff(K_Player, "rightHandTransform");
-  o_gm_rig = fieldOff(K_GameMenu, "rig"); o_rig_head = fieldOff(K_Rig, "head"); o_rig_read = fieldOff(K_Rig, "readControllers"); o_veh_all = fieldOff(K_Vehicles, "all");
+  o_gm_rig = fieldOff(K_GameMenu, "rig"); o_rig_head = fieldOff(K_Rig, "head"); o_rig_lc = fieldOff(K_Rig, "leftController"); o_rig_rc = fieldOff(K_Rig, "rightController"); o_rig_lt = fieldOff(K_Rig, "leftHandTarget"); o_rig_rt = fieldOff(K_Rig, "rightHandTarget"); o_rig_read = fieldOff(K_Rig, "readControllers"); o_veh_all = fieldOff(K_Vehicles, "all");
   o_v_dead = fieldOff(K_Vehicle, "<Dead>k__BackingField"); o_v_health = fieldOff(K_Vehicle, "<Health>k__BackingField"); o_v_max = fieldOff(K_Vehicle, "maxHealth");
   o_rp_head = fieldOff(K_Remote, "head");
   g_rigGetL = method(K_Rig, "get_LeftGripValue", 0); g_rigGetR = method(K_Rig, "get_RightGripValue", 0);
@@ -242,6 +244,11 @@ static Obj localRig() {
   if (gm) g_rig = *at<Obj>(gm, o_gm_rig);
   if (!g_rig) { Obj arr = findAll(K_Rig); for (int i = 0; arr && i < alen(arr); i++) { Obj r = ((Obj*)aptr(arr))[i]; if (r && *at<bool>(r, o_rig_read)) { g_rig = r; break; } } }
   static Obj pinned = nullptr; if (g_rig && g_rig != pinned) { pin(g_rig); pinned = g_rig; } return g_rig;
+}
+static Obj handT(int hand /*0 R 1 L*/) {
+  Obj r = localRig(); Obj t = nullptr; if (r) { int a = hand ? o_rig_lc : o_rig_rc, b = hand ? o_rig_lt : o_rig_rt; if (a >= 0) t = *at<Obj>(r, a); if (!alive(t) && b >= 0) t = *at<Obj>(r, b); }
+  if (!alive(t)) { Obj p = staticObj(K_Player, "<Instance>k__BackingField"); t = p ? *at<Obj>(p, hand ? o_pl_lh : o_pl_rh) : nullptr; }
+  return alive(t) ? t : nullptr;
 }
 static Obj playerObj() { Obj p = staticObj(K_Player, "<Instance>k__BackingField"); if (p != g_player) { g_player = p; g_origSet = false; } return g_player; }
 
@@ -390,8 +397,8 @@ struct Item { const char* label; const char* desc; Kind kind; int id; };
 struct Tab { const char* name; std::vector<Item> items; };
 static std::vector<Tab> g_tabs = {
     {"COMBAT", {{"God mode", "Ignore damage and death on your client", K_TOGGLE, M_GOD}, {"Infinite ammo", "Rounds do not run out", K_TOGGLE, M_AMMO}, {"Heal now", "Refill your health", K_BUTTON, A_HEAL}, {"Spawn magazine", "Magazine in front of you", K_BUTTON, A_MAG}}},
-    {"MOVE", {{"Speed boost", "Higher speed limit and jump", K_TOGGLE, M_SPEED}, {"Speed amount", "x1.5 / x2 / x3", K_CYCLE, Y_SPEEDM}, {"Super jump", "Stronger jumps", K_TOGGLE, M_JUMP}, {"Long arms", "Reach further", K_TOGGLE, M_ARMS}, {"Noclip", "Walk through walls. Pair with Pull", K_TOGGLE, M_NOCLIP}}},
-    {"PULL", {{"Pull", "Hold grip (lower trigger): pulled where hand points", K_TOGGLE, M_PULL}, {"Pull button", "Trigger or Grip (platforms use the other)", K_CYCLE, Y_PULLBTN}, {"Pull speed", "Slow / medium / fast", K_CYCLE, Y_PULLSPD}, {"Platforms", "Solid platform under a hand while held", K_TOGGLE, M_PLAT}}},
+    {"MOVE", {{"Speed boost", "Higher speed limit and jump", K_TOGGLE, M_SPEED}, {"Pull", "Hold grip: pulled where your hand points", K_TOGGLE, M_PULL}, {"Super jump", "Stronger jumps", K_TOGGLE, M_JUMP}, {"Long arms", "Reach further", K_TOGGLE, M_ARMS}, {"Noclip", "Walk through walls. Pair with Pull", K_TOGGLE, M_NOCLIP}}},
+    {"PULL", {{"Pull", "Hold grip (lower trigger): pulled where hand points", K_TOGGLE, M_PULL}, {"Pull button", "Trigger or Grip (platforms use the other)", K_CYCLE, Y_PULLBTN}, {"Pull speed", "Slow / medium / fast", K_CYCLE, Y_PULLSPD}, {"Platforms", "Solid platform under a hand while held", K_TOGGLE, M_PLAT}, {"Speed amount", "x1.5 / x2 / x3", K_CYCLE, Y_SPEEDM}}},
     {"SPAWN", {{"Spawn heli", "Bring the helicopter to you", K_BUTTON, A_HELI}, {"Spawn car", "Bring the jeep to you", K_BUTTON, A_CAR}, {"Heli home", "Send helicopter back", K_BUTTON, A_HELI_HOME}, {"Car home", "Send jeep back", K_BUTTON, A_CAR_HOME}}},
     {"VISUAL", {{"ESP markers", "Markers on other players (your view)", K_TOGGLE, M_ESP}, {"Finger circle", "Circle on the clicking finger", K_TOGGLE, M_FINGER}, {"Camera timer off", "Drone/camera timer stops", K_TOGGLE, M_CAM}}},
     {"AIM", {{"Aim assist", "Nudges your gun toward targets near aim", K_TOGGLE, M_AIM}, {"Strength", "How hard it nudges", K_CYCLE, Y_AIMSTR}, {"Cone", "How close to your aim a target must be", K_CYCLE, Y_AIMCONE}}},
@@ -539,10 +546,10 @@ static void placePanel() {
   g_pw = PANEL_W; g_ph = PANEL_H; setPos(g_panel.tr, g_pc); setRot(g_panel.tr, q); setScale(g_panel.tr, V3{g_pw, g_ph, 1});
   vlog("panel placed at (%.2f,%.2f,%.2f) yaw=%.2f", g_pc.x, g_pc.y, g_pc.z, g_pyaw);
 }
-static bool g_wristPlacedOnce = false;
-static void followWrist() {  // wrist mode: panel hovers above/toward-head of the left hand, always facing you
-  Obj p = playerObj(); Obj lh = p ? *at<Obj>(p, o_pl_lh) : nullptr; Obj rig = localRig(); Obj head = (rig && o_rig_head >= 0) ? *at<Obj>(rig, o_rig_head) : nullptr;
-  if (!lh || !head) { if (!g_wristPlacedOnce) { vlog("wrist mode: left hand/head not found, using world placement"); placePanel(); g_wristPlacedOnce = true; } return; }
+static bool g_wristPlacedOnce = false; static int g_wristFails = 0;
+static void followWrist() {  // wrist mode: panel hovers above and toward the head of the left hand, always facing you
+  Obj lh = handT(1); Obj rig = localRig(); Obj head = (rig && o_rig_head >= 0) ? *at<Obj>(rig, o_rig_head) : nullptr;
+  if (!lh || !alive(head)) { if (++g_wristFails == 30) vlog("wrist mode: still cannot find left hand/head (hand=%d head=%d)", lh != nullptr, alive(head)); if (!g_wristPlacedOnce) { placePanel(); } return; }
   V3 H = posOf(lh), E = posOf(head); V3 toHead = norm(E - H); V3 target = H + toHead * 0.13f + V3{0, 0.16f, 0};
   float k = g_wristPlacedOnce ? 0.35f : 1.f; g_pc = g_pc + (target - g_pc) * k; V3 f = g_pc - E; f.y = 0; if (len(f) < 0.05f) f = V3{0, 0, 1}; f = norm(f);
   g_pyaw = atan2f(f.x, f.z); Q4 q = qyaw(g_pyaw); g_pn = qrot(q, V3{0, 0, -1}); g_pr = qrot(q, V3{1, 0, 0}); g_pw = 0.56f; g_ph = 0.392f;
@@ -638,7 +645,7 @@ static float btnVal(int hand /*0 R 1 L*/, int which /*0 trigger 1 grip*/) { retu
 static void gameplayMods() {
   Obj p = playerObj(); if (!p) return;
   bool both = (xHeld() && (idxL > .8f || idxR > .8f)) || (gripL > .8f && gripR > .8f && idxL > .8f && idxR > .8f);  // menu-open combo: never pull/platform during it
-  Obj hands[2] = {*at<Obj>(p, o_pl_rh), *at<Obj>(p, o_pl_lh)};
+  Obj hands[2] = {handT(0), handT(1)};
   if (C.pull && !g_open && !both) {
     V3 sum{0, 0, 0}; int n = 0;
     for (int h = 0; h < 2; h++) if (hands[h] && btnVal(h, C.pullBtn) > 0.7f) { sum = sum + fwdOf(hands[h]); n++; }
@@ -662,7 +669,7 @@ static void gameplayMods() {
 static Quad g_esp[16]; static std::vector<Obj> g_remotes; static double g_remoteAt = 0; static uint32_t g_remH = 0;
 static void refreshRemotes() {
   double t = nowSec(); if (t - g_remoteAt <= 0.5) return; g_remoteAt = t; g_remotes.clear(); Obj arr = findAll(K_Remote); uint32_t h = pinH(arr); if (g_remH) gchandle_free(g_remH); g_remH = h;
-  for (int i = 0; arr && i < alen(arr) && i < 16; i++) { Obj r = ((Obj*)aptr(arr))[i]; if (r) g_remotes.push_back(r); }
+  for (int i = 0; arr && i < alen(arr) && i < 16; i++) { Obj r = ((Obj*)aptr(arr))[i]; if (r && alive(r)) g_remotes.push_back(r); }
 }
 static void espUpdate(Obj camT) {
   if (C.esp || C.aim) refreshRemotes();
@@ -670,6 +677,7 @@ static void espUpdate(Obj camT) {
   V3 cp = posOf(camT); Q4 cr = rotOf(camT);
   for (int i = 0; i < 16; i++) {
     bool use = i < (int)g_remotes.size() && g_remotes[i] && o_rp_head >= 0; Obj head = use ? *at<Obj>(g_remotes[i], o_rp_head) : nullptr;
+    if (head && !alive(head)) head = nullptr;
     if (!head) { if (g_esp[i].go) goActive(g_esp[i].go, false); continue; }
     if (!g_esp[i].go) { g_esp[i] = makeQuad(64, 64, 5); if (g_esp[i].go) { Surf s; s.init(64, 64); frame(s, 6, 6, 52, 52, 4, RGBA(255, 60, 60, 255)); disc(s, 32, 32, 0, 5, RGBA(255, 60, 60, 255)); uploadQuad(g_esp[i], s.px.data()); } }
     if (!g_esp[i].go) continue; V3 hp = posOf(head); float d = len(hp - cp); float sc = fminf(3.f, fmaxf(0.55f, d * 0.10f));
@@ -680,7 +688,7 @@ static void espUpdate(Obj camT) {
 // aim assist: runs before each Gun.Update; nudges the gun held by a hand whose index finger is pressed
 static void aimPre(void* gun) {
   if (!C.aim || !g_ready || g_open) return; Obj p = playerObj(); if (!p) return; Obj gt = trOf(gun); if (!gt) return;
-  V3 gp = posOf(gt); int hand = -1; float best = 0.35f; Obj hands[2] = {*at<Obj>(p, o_pl_rh), *at<Obj>(p, o_pl_lh)};
+  V3 gp = posOf(gt); int hand = -1; float best = 0.35f; Obj hands[2] = {handT(0), handT(1)};
   for (int h = 0; h < 2; h++) if (hands[h]) { float d = len(posOf(hands[h]) - gp); if (d < best && btnVal(h, 0) > 0.5f) { best = d; hand = h; } }
   if (hand < 0 || g_remotes.empty()) return;
   Q4 gr = rotOf(gt); V3 gf = qrot(gr, V3{0, 0, 1}); float cone = cosf(AIM_CONE[C.aimCone] * 3.14159f / 180.f); float bestDot = cone; V3 bestDir{0, 0, 0}; bool found = false;
@@ -733,6 +741,7 @@ static struct sigaction g_oldSA[32];
 static void crashHandler(int sig, siginfo_t* si, void* uc) {
   ucontext_t* u = (ucontext_t*)uc; void* pc = (void*)u->uc_mcontext.pc; void* lr = (void*)u->uc_mcontext.regs[30]; Dl_info a, b; memset(&a, 0, sizeof a); memset(&b, 0, sizeof b); dladdr(pc, &a); dladdr(lr, &b);
   bool ours = (a.dli_fname && strstr(a.dli_fname, "libmain.so")) || (b.dli_fname && strstr(b.dli_fname, "libmain.so"));
+  { char fp[300]; snprintf(fp, sizeof fp, "%s/veapt_crashed.flag", g_filesdir); FILE* ff = fopen(fp, "w"); if (ff) { for (int i = 0; i < M_COUNT; i++) fprintf(ff, "%d", *MODS[i].on ? 1 : 0); fclose(ff); } }
   if (sig != SIGSEGV || ours) {
     const char* an = a.dli_fname ? strrchr(a.dli_fname, '/') : nullptr; const char* bn = b.dli_fname ? strrchr(b.dli_fname, '/') : nullptr;
     vlog("CRASH sig=%d fault=%p pc=%s+0x%lx lr=%s+0x%lx %s", sig, si ? si->si_addr : nullptr, an ? an + 1 : "?", (unsigned long)((char*)pc - (char*)a.dli_fbase), bn ? bn + 1 : "?", (unsigned long)((char*)lr - (char*)b.dli_fbase), ours ? "(INSIDE VEAPT)" : "(inside the game/engine)");
@@ -757,6 +766,7 @@ static void* findLib(const char* needle) {
 }
 static void worker() {
   initPaths(); { struct stat st; if (stat(g_logpath, &st) == 0 && st.st_size > 200000) { if (g_log) fclose(g_log); g_log = fopen(g_logpath, "w"); } } vlog("=== VEAPT payload starting (pid %d) ===", getpid()); loadCfg(); installCrashHandler();
+  { char fp[300]; snprintf(fp, sizeof fp, "%s/veapt_crashed.flag", g_filesdir); FILE* ff = fopen(fp, "r"); if (ff) { char b[40] = {0}; fread(b, 1, 39, ff); fclose(ff); remove(fp); vlog("SAFE MODE: the game crashed last time with mods [%s]; all mods turned off", b); for (int i = 0; i < M_COUNT; i++) *MODS[i].on = (i == M_FINGER); saveCfg(); } }
   void* h = nullptr; while (!(h = findLib("libil2cpp.so"))) usleep(250000);
   if (!il2::init(h)) { g_stage[0] = 2; vlog("il2cpp api bind FAILED"); return; } g_stage[0] = 1; vlog("il2cpp api bound");
   void* dom; while (!(dom = domain_get())) usleep(250000); thread_attach(dom);
