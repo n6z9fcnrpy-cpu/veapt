@@ -1,4 +1,4 @@
-// VEAPT payload for TheNeverEndingWar v2.1 (Unity 6000.6.12f1, IL2CPP, arm64).
+// VEAPT payload for TheNeverEndingWar (Unity 6000.6.12f1, IL2CPP, arm64).
 // Loaded as a proxy for libmain.so. Everything game-specific is resolved BY NAME at runtime from the IL2CPP API.
 // Local-only: every feature changes this client; nothing is sent to or aimed at other players.
 #include <aaudio/AAudio.h>
@@ -58,8 +58,8 @@ struct Cfg {
   int masterVol = 10;   // 0..10 (x10 = percent)
   int musicVol = 10;
   int voiceVol = 10;
-  int droneSpeed = 1;   // 0..2 (1x, 2x, 4x)
-  int vehSpeed = 1;     // 0..2 (1x, 2x, 4x)
+  int droneSpeed = 0;   // 0..2 (1x, 2x, 4x)
+  int vehSpeed = 0;     // 0..2 (1x, 2x, 4x)
 } C;
 static const float PULL_SPEED[3] = {3.5f, 6.5f, 11.f};
 static const float SPEED_MULT[3] = {1.5f, 2.0f, 3.0f};
@@ -623,7 +623,7 @@ static Surf g_base;
 static void drawMenuBase(Surf& s) {
   vgrad(s, 0, 0, SW, SH, C_BG1, C_BG0); for (int y = 0; y < SH; y += 4) for (int x = 0; x < SW; x++) blend(s, x, y, RGBA(255, 255, 255, 5));
   vgrad(s, 0, 0, SW, 84, RGBA(86, 44, 156), RGBA(24, 12, 48)); rect(s, 0, 82, SW, 2, lerpc(C_PUR, C_GRN, 0.6f));
-  logoAt(s, 12, 8, 68); textS(s, 96, 6, "VEAPT", 3.6f, C_GRN, RGBA(60, 20, 120)); text(s, 100, 62, "TheNeverEndingWar v1.9", 1.0f, C_DIM);
+  logoAt(s, 12, 8, 68); textS(s, 96, 6, "VEAPT", 3.6f, C_GRN, RGBA(60, 20, 120)); text(s, 100, 62, "TheNeverEndingWar", 1.0f, C_DIM);
   auto on = currentOn(); char pb[24]; snprintf(pb, sizeof pb, "%d ON", (int)on.size()); rrect(s, 540, 22, 160, 40, 20, RGBA(0, 0, 0, 120)); rrectO(s, 540, 22, 160, 40, 20, 2, on.empty() ? C_DIM : C_GRN); text(s, 540 + (160 - textW(pb, 1.5f)) / 2, 30, pb, 1.5f, on.empty() ? C_DIM : C_GRN);
   rrect(s, 724, 14, 60, 46, 14, g_hover == 900 ? COL_BAD : C_CARD); text(s, 744, 20, "X", 2.0f, COL_TXT);
   for (int i = 0; i < (int)g_tabs.size(); i++) {
@@ -901,10 +901,10 @@ static void tick() {
   if (*MODS[M_AMMO].on || *MODS[M_RAPID].on) { Obj arr = findAll(K_Gun); for (int i = 0; arr && i < alen(arr); i++) { Obj g = ((Obj*)aptr(arr))[i]; if (!g) continue; if (*MODS[M_AMMO].on) { *at<int>(g, o_gun_rounds) = 30; *at<int>(g, o_gun_chamber) = 1; *at<bool>(g, 0x1DC) = false; } if (*MODS[M_RAPID].on) *at<float>(g, 0x28C) = 0.f; } }
   if (*MODS[M_ROCKETS].on) { Field f = class_get_field_from_name(K_Gun, "RocketsLeft"); if (f) { int v = 99; field_static_set_value(f, &v); } }
   // drone mods: no cooldown, no distance limit, speed boost, invincible, clean camera
-  { Obj arr = findAll(K_Drones); for (int i = 0; arr && i < alen(arr); i++) { Obj d = ((Obj*)aptr(arr))[i]; if (!d) continue;
+  if (K_Drones && (*MODS[M_CAM].on || C.droneSpeed > 0)) { Obj arr = findAll(K_Drones); for (int i = 0; arr && i < alen(arr); i++) { Obj d = ((Obj*)aptr(arr))[i]; if (!d) continue;
     if (*MODS[M_CAM].on && o_drone_refill >= 0) *at<float>(d, o_drone_refill) = 999.f;
-    *at<float>(d, 0x50) = 99999.f; // reach: remove distance limit always
-    if (C.droneSpeed > 0) { float m = VEH_SPEED_MULT[C.droneSpeed]; *at<float>(d, 0x38) = 8.f * m; } // speed
+    if (*MODS[M_CAM].on) *at<float>(d, 0x50) = 99999.f; // reach: remove distance limit
+    if (C.droneSpeed > 0) { float m = VEH_SPEED_MULT[C.droneSpeed]; *at<float>(d, 0x38) = 8.f * m; }
   } }
   // drone invincible: skip End (destroy) and set crashSpeed absurdly high so it never triggers
   static Patch P_droneEnd;

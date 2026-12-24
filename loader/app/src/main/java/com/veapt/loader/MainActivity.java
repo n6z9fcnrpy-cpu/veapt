@@ -45,7 +45,7 @@ public class MainActivity extends Activity {
     LinearLayout head = new LinearLayout(this); head.setGravity(Gravity.CENTER_VERTICAL); head.setBackground(grad(0xFF3A1F70, 0xFF120A26, 24)); head.setPadding(dp(18), dp(14), dp(18), dp(14)); ImageView logo = new ImageView(this); logo.setImageResource(R.drawable.logo); head.addView(logo, new LinearLayout.LayoutParams(dp(92), dp(92))); ObjectAnimator pulse = ObjectAnimator.ofPropertyValuesHolder(logo, android.animation.PropertyValuesHolder.ofFloat("scaleX", 1f, 1.08f), android.animation.PropertyValuesHolder.ofFloat("scaleY", 1f, 1.08f)); pulse.setDuration(1400); pulse.setRepeatCount(ValueAnimator.INFINITE); pulse.setRepeatMode(ValueAnimator.REVERSE); pulse.start();
     LinearLayout names = new LinearLayout(this); names.setOrientation(LinearLayout.VERTICAL); names.setPadding(dp(18), 0, 0, 0);
     TextView t = new TextView(this); t.setText("VEAPT"); t.setTextSize(46); t.setTypeface(Typeface.create("sans-serif-black", Typeface.BOLD)); t.setTextColor(GREEN); t.setLetterSpacing(0.12f); names.addView(t);
-    TextView s = new TextView(this); s.setText("mod loader for TheNeverEndingWar v1.9"); s.setTextColor(DIM); s.setTextSize(15); names.addView(s); head.addView(names); root.addView(head);
+    TextView s = new TextView(this); s.setText("mod loader for TheNeverEndingWar"); s.setTextColor(DIM); s.setTextSize(15); names.addView(s); head.addView(names); root.addView(head);
     // status pills
     LinearLayout pills = new LinearLayout(this); pills.setPadding(0, dp(16), 0, dp(10)); pillLoader = pill(); pillGame = pill(); pillMod = pill(); pills.addView(pillLoader); pills.addView(pillGame); pills.addView(pillMod); root.addView(pills);
     // progress card
