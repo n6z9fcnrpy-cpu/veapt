@@ -226,7 +226,7 @@ static bool patchSet(Patch& p, Meth m, bool enable, std::initializer_list<uint32
   else { for (int i = 0; i < p.n; i++) fn[i] = p.orig[i]; }
   __builtin___clear_cache((char*)fn, (char*)fn + 8); mprotect((void*)pg, span, PROT_READ | PROT_EXEC); p.on = enable; return true;
 }
-static const uint32_t A64_RET = 0xD65F03C0, A64_MOV_W0_1 = 0x52800020;
+static const uint32_t A64_RET = 0xD65F03C0, A64_MOV_W0_1 = 0x52800020, A64_MOV_W0_0 = 0x52800000;
 static Patch P_apply, P_die, P_bleed, P_take, P_spend;
 
 // ------------------------------------------------------------------ runtime state
@@ -775,6 +775,12 @@ static void worker() {
   if (!il2::init(h)) { g_stage[0] = 2; vlog("il2cpp api bind FAILED"); return; } g_stage[0] = 1; vlog("il2cpp api bound");
   void* dom; while (!(dom = domain_get())) usleep(250000); thread_attach(dom);
   for (int i = 0; i < 600; i++) { if (klass("", "WarNet")) break; usleep(500000); }   // wait for Assembly-CSharp
+  // kill FairPlay ASAP — Begin() is [RuntimeInitializeOnLoadMethod] so it already ran and set Failed=true
+  K_FairPlay = klass("", "FairPlay");
+  if (K_FairPlay) {
+    Field earlyF = class_get_field_from_name(K_FairPlay, "<Failed>k__BackingField");
+    if (earlyF) { bool f = false; field_static_set_value(earlyF, &f); vlog("FairPlay.Failed early-cleared"); }
+  }
   g_stage[1] = resolveUnity() ? 1 : 2; vlog("unity bindings %s", g_stage[1] == 1 ? "ok" : "FAILED");
   g_stage[2] = resolveGame() ? 1 : 2; vlog("game classes %s", g_stage[2] == 1 ? "ok" : "FAILED");
   if (g_stage[1] != 1 || g_stage[2] != 1) return;
@@ -784,16 +790,30 @@ static void worker() {
   bool ga = hookMethod(K_Gun, "Update", (void*)h_gun_update, o_gun_update); vlog("hooks: tick=%d aim=%d", hk, ga); g_stage[3] = hk ? 1 : 2;
   // FairPlay: the game checks the APK signature and scans /proc/self/maps.
   // A re-signed APK and our proxy lib trip it. Patch the checks and clear the flag.
+  // Begin() already ran (RuntimeInitializeOnLoadMethod) so Failed may already be true.
+  // We patch everything and hammer Failed=false on a thread until the per-frame tick takes over.
   if (K_FairPlay) {
-    Patch fp_update, fp_begin, fp_look, fp_checkfolder, fp_checkphone;
+    Patch fp_update, fp_begin, fp_look, fp_checkfolder, fp_checkphone, fp_ours, fp_signer;
     patchSet(fp_update, method(K_FairPlay, "Update", 0), true, {A64_RET});
     patchSet(fp_begin, method(K_FairPlay, "Begin", 0), true, {A64_RET});
     patchSet(fp_look, method(K_FairPlay, "LookAround", 0), true, {A64_RET});
-    patchSet(fp_checkfolder, method(K_FairPlay, "CheckFolder", 1), true, {A64_MOV_W0_1, A64_RET});
-    patchSet(fp_checkphone, method(K_FairPlay, "CheckPhone", 1), true, {A64_MOV_W0_1, A64_RET});
+    patchSet(fp_checkfolder, method(K_FairPlay, "CheckFolder", 1), true, {A64_MOV_W0_0, A64_RET});
+    patchSet(fp_checkphone, method(K_FairPlay, "CheckPhone", 1), true, {A64_MOV_W0_0, A64_RET});
+    patchSet(fp_ours, method(K_FairPlay, "Ours", 1), true, {A64_MOV_W0_1, A64_RET});
+    patchSet(fp_signer, methodSig(K_FairPlay, "Distrusted", {"System.String"}), true, {A64_MOV_W0_0, A64_RET});
     Field fp_failed = class_get_field_from_name(K_FairPlay, "<Failed>k__BackingField");
-    if (fp_failed) { bool f = false; field_static_set_value(fp_failed, &f); vlog("FairPlay.Failed cleared"); }
-    vlog("FairPlay patched (update/begin/look/checks)");
+    if (fp_failed) {
+      bool f = false; field_static_set_value(fp_failed, &f);
+      // hammer Failed=false every 50ms until the per-frame tick is running
+      std::thread([fp_failed]() {
+        for (int i = 0; i < 600 && g_ticks.load() == 0; i++) {
+          bool f = false; field_static_set_value(fp_failed, &f); usleep(50000);
+        }
+        vlog("FairPlay hammer done (ticks=%d)", g_ticks.load());
+      }).detach();
+      vlog("FairPlay.Failed cleared + hammer thread started");
+    }
+    vlog("FairPlay patched (update/begin/look/checks/ours/distrusted)");
   } else vlog("FairPlay class not found (no anti-cheat to patch)");
   // create the menu surface lazily on the main thread (first tick) is safer, but quads only need Unity calls from an attached thread:
   // we create them from the first tick instead
