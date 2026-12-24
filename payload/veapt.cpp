@@ -552,23 +552,17 @@ static void placePanel() {
   vlog("panel placed at (%.2f,%.2f,%.2f) yaw=%.2f", g_pc.x, g_pc.y, g_pc.z, g_pyaw);
 }
 static bool g_wristPlacedOnce = false; static int g_wristFails = 0;
-static void followWrist() {  // wrist mode: panel on the left wrist, rotates with the controller
-  Obj lh = handT(1);
-  if (!lh) { if (++g_wristFails == 30) vlog("wrist mode: cannot find left hand"); if (!g_wristPlacedOnce) placePanel(); return; }
-  V3 H = posOf(lh); Q4 hr = rotOf(lh);
-  // Quest controller: -Z forward (pointing), +Y up (thumb side).
-  // Quad visible face is -Z. We want it facing UP from the back of the wrist.
-  // Tilt +90° around local X so quad -Z → controller -Y (toward palm = facing up at you when palm down).
-  // Then 180° around local Z to un-mirror the text.
-  static const Q4 tiltX = {sinf(1.5708f * .5f), 0, 0, cosf(1.5708f * .5f)}; // +90° X
-  static const Q4 flipZ = {0, 0, sinf(3.14159f * .5f), cosf(3.14159f * .5f)}; // 180° Z
-  Q4 q = qmul(hr, qmul(tiltX, flipZ));
-  V3 handUp = qrot(hr, V3{0, 1, 0});
-  V3 target = H + handUp * 0.10f;
+static void followWrist() {
+  Obj lh = handT(1); Obj rig = localRig(); Obj head = (rig && o_rig_head >= 0) ? *at<Obj>(rig, o_rig_head) : nullptr;
+  if (!lh || !alive(head)) { if (++g_wristFails == 30) vlog("wrist mode: no hand/head"); if (!g_wristPlacedOnce) placePanel(); return; }
+  V3 H = posOf(lh), E = posOf(head);
+  V3 toHead = norm(E - H); V3 target = H + toHead * 0.08f + V3{0, 0.10f, 0};
   float k = g_wristPlacedOnce ? 0.35f : 1.f; g_pc = g_pc + (target - g_pc) * k;
+  V3 f = norm(E - g_pc); f.y = 0; if (len(f) < 0.01f) f = V3{0, 0, 1}; f = norm(f);
+  g_pyaw = atan2f(f.x, f.z); Q4 q = qyaw(g_pyaw);
   g_pn = qrot(q, V3{0, 0, -1}); g_pr = qrot(q, V3{1, 0, 0}); g_pw = 0.42f; g_ph = 0.30f;
   setPos(g_panel.tr, g_pc); setRot(g_panel.tr, q); setScale(g_panel.tr, V3{g_pw, g_ph, 1});
-  if (!g_wristPlacedOnce) { vlog("wrist menu attached: hand=(%.2f,%.2f,%.2f)", H.x, H.y, H.z); g_wristPlacedOnce = true; }
+  if (!g_wristPlacedOnce) { vlog("wrist menu: hand=(%.2f,%.2f,%.2f) head=(%.2f,%.2f,%.2f)", H.x, H.y, H.z, E.x, E.y, E.z); g_wristPlacedOnce = true; }
 }
 static void setGuiZ() { if (m_glob) { float v = 8.f; void* a[2] = {str("unity_GUIZTestMode"), &v}; call(m_glob, nullptr, a); } }
 static void openMenu() { if (!g_panel.go) return; g_wristPlacedOnce = false; if (C.menuMode == 0) followWrist(); else placePanel(); goActive(g_panel.go, true); g_open = true; g_dirty = true; g_openAt = nowSec(); setGuiZ(); }
@@ -689,20 +683,41 @@ static void gameplayMods() {
 }
 
 // ESP markers
-static Quad g_esp[16]; static std::vector<Obj> g_remotes; static double g_remoteAt = 0; static uint32_t g_remH = 0;
-static void refreshRemotes() {
-  double t = nowSec(); if (t - g_remoteAt <= 0.5) return; g_remoteAt = t; g_remotes.clear(); Obj arr = findAll(K_Remote); uint32_t h = pinH(arr); if (g_remH) gchandle_free(g_remH); g_remH = h;
-  for (int i = 0; arr && i < alen(arr) && i < 16; i++) { Obj r = ((Obj*)aptr(arr))[i]; if (r && alive(r)) g_remotes.push_back(r); }
+static Quad g_esp[16]; static uint32_t g_espPins[16] = {}; static double g_remoteAt = 0;
+static int g_espCount = 0;
+static Obj g_espHeads[16] = {};
+
+static void espRefresh() {
+  double t = nowSec(); if (t - g_remoteAt <= 0.3) return; g_remoteAt = t;
+  // free old pins
+  for (int i = 0; i < 16; i++) { if (g_espPins[i]) { gchandle_free(g_espPins[i]); g_espPins[i] = 0; } g_espHeads[i] = nullptr; }
+  g_espCount = 0;
+  if (o_rp_head < 0 || !K_Remote) return;
+  Obj arr = findAll(K_Remote); if (!arr) return;
+  int n = alen(arr); if (n > 16) n = 16;
+  for (int i = 0; i < n; i++) {
+    Obj r = ((Obj*)aptr(arr))[i]; if (!r) continue;
+    // pin the remote player so GC can't move/collect it
+    uint32_t pin = pinH(r); if (!pin) continue;
+    // get head transform — use trOf as a safer check first
+    Obj tr = trOf(r); if (!tr) { gchandle_free(pin); continue; }
+    Obj head = *at<Obj>(r, o_rp_head);
+    if (!head) { gchandle_free(pin); continue; }
+    uint32_t hpin = pinH(head);
+    gchandle_free(pin); // done with remote, keep head pinned
+    if (!hpin) continue;
+    g_espPins[g_espCount] = hpin;
+    g_espHeads[g_espCount] = head;
+    g_espCount++;
+  }
 }
+
 static void espUpdate(Obj camT) {
-  if (C.esp || C.aim) refreshRemotes();
+  if (C.esp || C.aim) espRefresh();
   if (!C.esp) { for (auto& q : g_esp) if (q.go) goActive(q.go, false); return; }
-  if (o_rp_head < 0) return;
   V3 cp = posOf(camT); Q4 cr = rotOf(camT);
   for (int i = 0; i < 16; i++) {
-    Obj remote = (i < (int)g_remotes.size()) ? g_remotes[i] : nullptr;
-    Obj head = nullptr;
-    if (remote && alive(remote)) { head = *at<Obj>(remote, o_rp_head); if (head && !alive(head)) head = nullptr; }
+    Obj head = (i < g_espCount) ? g_espHeads[i] : nullptr;
     if (!head) { if (g_esp[i].go) goActive(g_esp[i].go, false); continue; }
     if (!g_esp[i].go) { g_esp[i] = makeQuad(64, 64, 5); if (g_esp[i].go) { Surf s; s.init(64, 64); frame(s, 6, 6, 52, 52, 4, RGBA(255, 60, 60, 255)); disc(s, 32, 32, 0, 5, RGBA(255, 60, 60, 255)); uploadQuad(g_esp[i], s.px.data()); } }
     if (!g_esp[i].go) continue; V3 hp = posOf(head); float d = len(hp - cp); float sc = fminf(3.f, fmaxf(0.55f, d * 0.10f));
@@ -715,9 +730,9 @@ static void aimPre(void* gun) {
   if (!C.aim || !g_ready || g_open) return; Obj p = playerObj(); if (!p) return; Obj gt = trOf(gun); if (!gt) return;
   V3 gp = posOf(gt); int hand = -1; float best = 0.35f; Obj hands[2] = {handT(0), handT(1)};
   for (int h = 0; h < 2; h++) if (hands[h]) { float d = len(posOf(hands[h]) - gp); if (d < best && btnVal(h, 0) > 0.5f) { best = d; hand = h; } }
-  if (hand < 0 || g_remotes.empty()) return;
+  if (hand < 0 || g_espCount == 0) return;
   Q4 gr = rotOf(gt); V3 gf = qrot(gr, V3{0, 0, 1}); float cone = cosf(AIM_CONE[C.aimCone] * 3.14159f / 180.f); float bestDot = cone; V3 bestDir{0, 0, 0}; bool found = false;
-  for (Obj r : g_remotes) { if (!r || o_rp_head < 0) continue; Obj head = *at<Obj>(r, o_rp_head); if (!head) continue; V3 tp = posOf(head) - V3{0, 0.22f, 0}; V3 dir = norm(tp - gp); float d = dot(gf, dir); if (d > bestDot) { bestDot = d; bestDir = dir; found = true; } }
+  for (int i = 0; i < g_espCount; i++) { Obj head = g_espHeads[i]; if (!head) continue; V3 tp = posOf(head) - V3{0, 0.22f, 0}; V3 dir = norm(tp - gp); float d = dot(gf, dir); if (d > bestDot) { bestDot = d; bestDir = dir; found = true; } }
   if (!found) return; Q4 q = qscale(qfromto(gf, bestDir), AIM_STRENGTH[C.aimStrength]); setRot(gt, qmul(q, gr));
 }
 
