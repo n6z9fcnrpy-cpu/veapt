@@ -1,26 +1,37 @@
 package com.veapt.loader;
 
 import android.app.Activity;
+import android.content.ClipData;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
+import android.database.Cursor;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.animation.ObjectAnimator;
 import android.animation.ValueAnimator;
 import android.graphics.drawable.GradientDrawable;
+import android.media.MediaCodec;
+import android.media.MediaExtractor;
+import android.media.MediaFormat;
+import android.net.Uri;
 import android.os.Bundle;
+import android.provider.OpenableColumns;
 import android.text.SpannableStringBuilder;
 import android.text.Spanned;
 import android.text.style.ForegroundColorSpan;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.*;
+import java.io.*;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.zip.ZipFile;
 
 public class MainActivity extends Activity {
   static final int BG = 0xFF0B0D14, CARD = 0xFF151927, PURPLE = 0xFF7B4CC4, GREEN = 0xFF8DFF3A, TXT = 0xFFE6EBF7, DIM = 0xFF8790A8, RED = 0xFFFF5A5A, CYAN = 0xFF4DE3FF;
+  private static final int PICK_SOUNDS = 42;
   private TextView logv, pillLoader, pillGame, pillMod, stepText; private ScrollView sv; private View fill; private FrameLayout track; private boolean busy; private final List<View> buttons = new ArrayList<>();
   private SpannableStringBuilder logText = new SpannableStringBuilder();
 
@@ -45,7 +56,7 @@ public class MainActivity extends Activity {
     // buttons
     Button inject = button("INJECT  VEAPT INTO THE GAME", GREEN, 0xFF0B0D14, 20, () -> new Injector(this, this::say).inject()); LinearLayout.LayoutParams il = new LinearLayout.LayoutParams(-1, dp(74)); il.topMargin = dp(16); root.addView(inject, il);
     root.addView(row(button("Check root", PURPLE, TXT, 15, () -> new Injector(this, this::say).checkRoot()), button("Launch game", PURPLE, TXT, 15, this::launch), button("Restore original", 0xFF3A2A55, TXT, 15, () -> new Injector(this, this::say).restore())));
-    root.addView(row(button("Sounds", 0xFF232A3F, TXT, 15, () -> new Injector(this, this::say).sounds()), button("Show log", 0xFF232A3F, TXT, 15, () -> new Injector(this, this::say).showLog()), button("Update", 0xFF232A3F, GREEN, 15, () -> new Injector(this, this::say).selfUpdate(true)), button("Key ID", 0xFF232A3F, TXT, 15, () -> new Injector(this, this::say).keyId())));
+    root.addView(row(button("Add sounds", 0xFF232A3F, TXT, 15, this::pickSounds), button("Show log", 0xFF232A3F, TXT, 15, () -> new Injector(this, this::say).showLog()), button("Update", 0xFF232A3F, GREEN, 15, () -> new Injector(this, this::say).selfUpdate(true)), button("Key ID", 0xFF232A3F, TXT, 15, () -> new Injector(this, this::say).keyId())));
     root.addView(row(button("Test: install WITHOUT mods (diagnostic)", 0xFF3A2A55, TXT, 14, () -> new Injector(this, this::say).inject(false))));
     // log
     TextView lh = new TextView(this); lh.setText("LOG"); lh.setTextColor(DIM); lh.setLetterSpacing(0.2f); lh.setTextSize(13); lh.setPadding(dp(4), dp(18), 0, dp(6)); root.addView(lh);
@@ -75,6 +86,72 @@ public class MainActivity extends Activity {
   private void setBusy(boolean on) { for (View v : buttons) v.setAlpha(on ? 0.45f : 1f); }
   private void launch() { Intent i = getPackageManager().getLaunchIntentForPackage(Injector.PKG); if (i != null) startActivity(i); else say("ERROR: the game is not installed"); }
   interface Task { void run() throws Exception; }
+
+  private void pickSounds() {
+    Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT); i.setType("audio/*"); i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+    i.addCategory(Intent.CATEGORY_OPENABLE); startActivityForResult(i, PICK_SOUNDS); busy = false; setBusy(false);
+  }
+  @Override protected void onActivityResult(int req, int res, Intent data) {
+    if (req != PICK_SOUNDS || res != RESULT_OK || data == null) return;
+    busy = true; setBusy(true);
+    new Thread(() -> {
+      try {
+        Injector inj = new Injector(this, this::say);
+        if (!inj.checkRoot()) return;
+        String dst = "/sdcard/Android/data/" + Injector.PKG + "/files/sounds";
+        inj.run("mkdir -p " + dst);
+        List<Uri> uris = new ArrayList<>();
+        if (data.getClipData() != null) { ClipData cd = data.getClipData(); for (int i = 0; i < cd.getItemCount(); i++) uris.add(cd.getItemAt(i).getUri()); }
+        else if (data.getData() != null) uris.add(data.getData());
+        int ok = 0;
+        for (Uri u : uris) {
+          String name = getFileName(u); if (name == null) name = "sound_" + ok;
+          say("importing: " + name);
+          try {
+            String base = name.contains(".") ? name.substring(0, name.lastIndexOf('.')) : name;
+            File wav = new File(getFilesDir(), base + ".wav");
+            if (name.toLowerCase().endsWith(".wav")) {
+              try (InputStream is = getContentResolver().openInputStream(u); OutputStream os = new FileOutputStream(wav)) { byte[] buf = new byte[65536]; int r; while ((r = is.read(buf)) > 0) os.write(buf, 0, r); }
+            } else {
+              decodeToWav(u, wav);
+            }
+            inj.run("cp " + wav.getPath() + " " + dst + "/" + base + ".wav && chmod 666 " + dst + "/" + base + ".wav");
+            wav.delete(); ok++;
+          } catch (Exception e) { say("failed: " + name + " - " + e.getMessage()); }
+        }
+        say(ok + " sound(s) added. Open the SOUNDS tab in the VEAPT menu.");
+      } catch (Throwable e) { say("ERROR: " + e); } finally { busy = false; runOnUiThread(() -> { setBusy(false); refreshPills(); }); }
+    }).start();
+  }
+  private String getFileName(Uri u) {
+    try (Cursor c = getContentResolver().query(u, null, null, null, null)) { if (c != null && c.moveToFirst()) { int i = c.getColumnIndex(OpenableColumns.DISPLAY_NAME); if (i >= 0) return c.getString(i); } } catch (Exception ignored) {} return null;
+  }
+  private void decodeToWav(Uri src, File dst) throws Exception {
+    MediaExtractor ext = new MediaExtractor(); ext.setDataSource(this, src, null); ext.selectTrack(0);
+    MediaFormat fmt = ext.getTrackFormat(0); String mime = fmt.getString(MediaFormat.KEY_MIME);
+    MediaCodec codec = MediaCodec.createDecoderByType(mime); codec.configure(fmt, null, null, 0); codec.start();
+    ByteArrayOutputStream pcm = new ByteArrayOutputStream();
+    MediaCodec.BufferInfo info = new MediaCodec.BufferInfo(); boolean eos = false;
+    while (true) {
+      if (!eos) { int idx = codec.dequeueInputBuffer(10000); if (idx >= 0) { ByteBuffer buf = codec.getInputBuffer(idx); int n = ext.readSampleData(buf, 0); if (n < 0) { codec.queueInputBuffer(idx, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM); eos = true; } else { codec.queueInputBuffer(idx, 0, n, ext.getSampleTime(), 0); ext.advance(); } } }
+      int idx = codec.dequeueOutputBuffer(info, 10000);
+      if (idx >= 0) { ByteBuffer buf = codec.getOutputBuffer(idx); byte[] chunk = new byte[info.size]; buf.get(chunk); pcm.write(chunk); codec.releaseOutputBuffer(idx, false); if ((info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break; }
+      else if (idx == MediaCodec.INFO_TRY_AGAIN_LATER && eos) break;
+    }
+    codec.stop(); codec.release(); ext.release();
+    int ch = fmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT) ? fmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT) : 2;
+    int rate = fmt.containsKey(MediaFormat.KEY_SAMPLE_RATE) ? fmt.getInteger(MediaFormat.KEY_SAMPLE_RATE) : 48000;
+    byte[] raw = pcm.toByteArray(); writeWav(dst, raw, ch, rate);
+  }
+  private void writeWav(File f, byte[] pcm, int ch, int rate) throws IOException {
+    int bps = 16, byteRate = rate * ch * bps / 8, block = ch * bps / 8, dataLen = pcm.length;
+    try (FileOutputStream o = new FileOutputStream(f)) {
+      ByteBuffer h = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN);
+      h.put("RIFF".getBytes()); h.putInt(36 + dataLen); h.put("WAVE".getBytes());
+      h.put("fmt ".getBytes()); h.putInt(16); h.putShort((short) 1); h.putShort((short) ch); h.putInt(rate); h.putInt(byteRate); h.putShort((short) block); h.putShort((short) bps);
+      h.put("data".getBytes()); h.putInt(dataLen); o.write(h.array()); o.write(pcm);
+    }
+  }
 
   private void progress(float f, int color, String label) { runOnUiThread(() -> { fill.setBackground(grad(color, shade(color), 8)); int w = (int) (track.getWidth() * f); FrameLayout.LayoutParams p = (FrameLayout.LayoutParams) fill.getLayoutParams(); p.width = w; fill.setLayoutParams(p); if (label != null) stepText.setText(label); }); }
   private void say(String m) {

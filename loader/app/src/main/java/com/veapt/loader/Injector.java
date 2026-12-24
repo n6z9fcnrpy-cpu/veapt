@@ -21,7 +21,7 @@ final class Injector {
   Injector(Context c, Log l) { ctx = c; log = l; }
 
   // ---- root ----
-  private String run(String cmd) throws IOException, InterruptedException {
+  String run(String cmd) throws IOException, InterruptedException {
     Process p = new ProcessBuilder(su, "-c", cmd).redirectErrorStream(true).start(); StringBuilder sb = new StringBuilder();
     try (BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream()))) { String l; while ((l = r.readLine()) != null) sb.append(l).append('\n'); }
     int rc = p.waitFor(); if (rc != 0) throw new IOException("command failed (" + rc + "): " + cmd + "\n" + sb); return sb.toString();

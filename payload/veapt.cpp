@@ -550,28 +550,19 @@ static void placePanel() {
   vlog("panel placed at (%.2f,%.2f,%.2f) yaw=%.2f", g_pc.x, g_pc.y, g_pc.z, g_pyaw);
 }
 static bool g_wristPlacedOnce = false; static int g_wristFails = 0;
-static void followWrist() {  // wrist mode: panel sits on the left wrist and rotates with it
-  Obj lh = handT(1); Obj rig = localRig(); Obj head = (rig && o_rig_head >= 0) ? *at<Obj>(rig, o_rig_head) : nullptr;
-  if (!lh || !alive(head)) { if (++g_wristFails == 30) vlog("wrist mode: still cannot find left hand/head (hand=%d head=%d)", lh != nullptr, alive(head)); if (!g_wristPlacedOnce) { placePanel(); } return; }
+static void followWrist() {  // wrist mode: panel on the left wrist, rotates with the controller
+  Obj lh = handT(1);
+  if (!lh) { if (++g_wristFails == 30) vlog("wrist mode: cannot find left hand"); if (!g_wristPlacedOnce) placePanel(); return; }
   V3 H = posOf(lh); Q4 hr = rotOf(lh);
-  // panel sits above the wrist, offset along the hand's up direction, facing the hand's up
-  V3 handUp = qrot(hr, V3{0, 1, 0}); V3 handFwd = qrot(hr, V3{0, 0, 1});
-  V3 target = H + handUp * 0.14f;
+  // Quest controller: -Z is forward (pointing), +Y is up (thumb side).
+  // We want the panel to sit on the back of the wrist facing up at you.
+  // Rotate controller orientation: tilt -90° around local X so the quad's -Z face points along controller +Y (up toward you).
+  static const Q4 wristTilt = {sinf(-1.5708f * .5f), 0, 0, cosf(-1.5708f * .5f)}; // -90° around X
+  Q4 q = qmul(hr, wristTilt);
+  V3 handUp = qrot(hr, V3{0, 1, 0});
+  V3 target = H + handUp * 0.12f;
   float k = g_wristPlacedOnce ? 0.35f : 1.f; g_pc = g_pc + (target - g_pc) * k;
-  // panel faces away from the palm (toward you when you look at your wrist)
-  V3 panelN = handUp; V3 panelR = norm(cross(handFwd, panelN));
-  g_pn = panelN; g_pr = panelR; g_pw = 0.56f; g_ph = 0.392f;
-  // build a rotation from the panel's right/up/normal axes
-  V3 panelUp = cross(panelN, panelR);
-  Q4 q; // from orthonormal basis: right=panelR, up=panelUp, forward=-panelN (quad faces -Z)
-  float m00 = panelR.x, m01 = panelUp.x, m02 = -panelN.x;
-  float m10 = panelR.y, m11 = panelUp.y, m12 = -panelN.y;
-  float m20 = panelR.z, m21 = panelUp.z, m22 = -panelN.z;
-  float tr = m00 + m11 + m22;
-  if (tr > 0) { float s = sqrtf(tr + 1.f) * 2.f; q = {(m21 - m12) / s, (m02 - m20) / s, (m10 - m01) / s, s / 4.f}; }
-  else if (m00 > m11 && m00 > m22) { float s = sqrtf(1.f + m00 - m11 - m22) * 2.f; q = {s / 4.f, (m01 + m10) / s, (m02 + m20) / s, (m21 - m12) / s}; }
-  else if (m11 > m22) { float s = sqrtf(1.f + m11 - m00 - m22) * 2.f; q = {(m01 + m10) / s, s / 4.f, (m12 + m21) / s, (m02 - m20) / s}; }
-  else { float s = sqrtf(1.f + m22 - m00 - m11) * 2.f; q = {(m02 + m20) / s, (m12 + m21) / s, s / 4.f, (m10 - m01) / s}; }
+  g_pn = qrot(q, V3{0, 0, -1}); g_pr = qrot(q, V3{1, 0, 0}); g_pw = 0.56f; g_ph = 0.392f;
   setPos(g_panel.tr, g_pc); setRot(g_panel.tr, q); setScale(g_panel.tr, V3{g_pw, g_ph, 1});
   if (!g_wristPlacedOnce) { vlog("wrist menu attached: hand=(%.2f,%.2f,%.2f)", H.x, H.y, H.z); g_wristPlacedOnce = true; }
 }
@@ -841,12 +832,9 @@ static void worker() {
     }
     vlog("FairPlay patched (update/begin/look/checks/ours/distrusted)");
   } else vlog("FairPlay class not found (no anti-cheat to patch)");
-  // RoomManager: the game's version check shows "update needed" when FairPlay trips.
-  // Patch CheckVersion to skip; Outdated is an instance field, cleared per-frame in tick().
-  if (K_RoomMgr) {
-    Patch rm_chkver; patchSet(rm_chkver, method(K_RoomMgr, "CheckVersion", 0), true, {A64_RET});
-    vlog("RoomManager.CheckVersion patched");
-  }
+  // RoomManager: let CheckVersion run (so version attributes get set for matchmaking)
+  // but force Outdated=false per-frame in tick() so "update needed" never shows.
+  if (K_RoomMgr) vlog("RoomManager found — Outdated will be cleared per-frame");
   // create the menu surface lazily on the main thread (first tick) is safer, but quads only need Unity calls from an attached thread:
   // we create them from the first tick instead
   for (;;) { sleep(10); installCrashHandler(); vlog("alive ticks=%d open=%d boot=%d", g_ticks.load(), (int)g_open, (int)g_bootShown); }
