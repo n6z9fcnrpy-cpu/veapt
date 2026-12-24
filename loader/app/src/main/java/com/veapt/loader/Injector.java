@@ -107,38 +107,23 @@ final class Injector {
   void showLog() throws Exception {
     if (!checkRoot()) return;
     String raw = ""; try { raw = run("tail -n 300 /sdcard/Android/data/" + PKG + "/files/veapt.log"); } catch (Exception e) { }
-    int ses = raw.lastIndexOf("=== VEAPT payload starting"); if (ses > 0) raw = raw.substring(ses);   // only the latest launch
+    int ses = raw.lastIndexOf("=== VEAPT payload starting"); if (ses > 0) raw = raw.substring(ses);   // latest launch only
     boolean running = false; try { running = !run("pidof " + PKG).trim().isEmpty(); } catch (Exception e) { }
-    String net = netCheck(); boolean epicOk = net.contains("reachable (answered");
-    boolean started = raw.contains("VEAPT payload starting"), classes = raw.contains("game classes ok"), hooks = raw.contains("hooks: tick=1"), firstTick = raw.contains("first tick"), objs = raw.contains("objects created"), placed = raw.contains("panel placed at"), frame = raw.contains("menu frame uploaded") || raw.contains("boot frame uploaded"), tip = raw.contains("finger tip tracked");
-    int ticks = -1; double lastT = 0; java.util.regex.Matcher m = java.util.regex.Pattern.compile("\\[\\s*([0-9.]+)s\\] alive ticks=(\\d+)").matcher(raw); while (m.find()) { lastT = Double.parseDouble(m.group(1)); ticks = Integer.parseInt(m.group(2)); }
-    String crash = ""; for (String l : raw.split("\n")) if (l.contains("CRASH sig=")) crash = l.substring(l.indexOf("CRASH")).trim(); boolean ours = crash.contains("INSIDE VEAPT");
-    String said = ""; try { said = run("logcat -d -t 600 | grep -iE 'EOS|epic|login|auth|timed out|unable to resolve|connection' | tail -n 4").trim(); } catch (Exception e) { }
-    StringBuilder sb = new StringBuilder();
-    // ---- plain-English verdict ----
-    sb.append("WHAT IS GOING ON\n");
-    String why, suspect, tryThis;
-    if (!crash.isEmpty()) { why = "The game crashed on its last launch" + (ours ? ", and the crash was INSIDE VEAPT." : ", but the crash was in the game or engine, not in the VEAPT code."); suspect = ours ? "A bug in my payload on this build. The line under THE GAME CRASHED says exactly where." : "Possibly caused by VEAPT changing something, or the game itself crashing on the patched copy."; tryThis = "Tell me the REPORT CODE at the top. If the game will not start at all, press Restore original."; }
-    else if (raw.isEmpty()) { why = "VEAPT has not run inside the game yet."; suspect = "The game was not launched since Inject, or Inject did not finish."; tryThis = "Press Inject, wait for DONE, launch the game, wait 60 seconds, then press Show log again."; }
-    else if (!running) { why = "The game is not running right now, so this log is from an earlier launch."; suspect = "n/a"; tryThis = "Launch the game, wait 60 seconds (or until it gets stuck), then press Show log again."; }
-    else if (!started) { why = "The game is running but VEAPT never started inside it."; suspect = "The game launched an unpatched copy, or the install did not take."; tryThis = "Press Inject again and make sure it ends with DONE."; }
-    else if (!classes || !hooks) { why = "VEAPT started but could not attach to the game's code."; suspect = "The game build is different from v1.9, or the game had not finished starting."; tryThis = "Send me the PROBLEMS lines below."; }
-    else if (!firstTick) { why = "The game is stuck on its loading screen. VEAPT is loaded and waiting, but the game never reached the playable world" + (ticks >= 0 ? " (VEAPT has been waiting about " + (int) lastT + " seconds)." : "."); 
-      if (!epicOk) { suspect = "Your headset cannot reach Epic's online services, which the game needs to finish loading. That is the most likely cause."; tryThis = "Turn Wi-Fi on and turn airplane mode OFF, then relaunch the game."; }
-      else { suspect = "The headset is online, so it is probably the game rejecting the re-signed copy (login or anti-cheat), or something VEAPT changed while loading."; tryThis = "Press Restore original and launch. If the normal game loads fine, the patched copy is the problem, and you should tell me: 'LOADS WHEN RESTORED'. If the normal game also hangs, it is the network or the game itself."; } }
-    else if (!placed) { why = "The game is running and VEAPT is hooked, but the menu has not been opened yet."; suspect = "n/a"; tryThis = "In the game hold X plus the top (index) trigger."; }
-    else if (!frame) { why = "The menu was placed but no picture was sent to the screen."; suspect = "The menu texture could not be created."; tryThis = "Send me the PROBLEMS lines below."; }
-    else { why = "Everything inside VEAPT worked: the game loaded and the menu picture was drawn."; suspect = "If you still do not see the menu, it may be drawn in the wrong place."; tryThis = "Hold X plus the top trigger, then press the Re-center button inside the menu (SETTINGS tab), and tell me what you see."; }
-    String code = "VP-S" + (started ? 1 : 0) + "C" + (classes ? 1 : 0) + "H" + (hooks ? 1 : 0) + "T" + (firstTick ? 1 : 0) + "N" + (epicOk ? 1 : 0) + "B" + (frame ? 1 : 0) + "F" + (tip ? 1 : 0) + "X" + (crash.isEmpty() ? 0 : (ours ? 2 : 1)) + "R" + (running ? 1 : 0);
-    sb.append("REPORT CODE: ").append(code).append("   (read this to the developer)\n\n");
-    sb.append("  ").append(why).append("\n\nWHAT I SUSPECT\n  ").append(suspect).append("\n\nTRY THIS\n  ").append(tryThis).append("\n\n");
-    sb.append("CHECKS\n  game running: ").append(running ? "yes" : "no").append("\n  ").append(net).append('\n');
-    String[][] checks = {{"VEAPT payload starting", "VEAPT started inside the game"}, {"game classes ok", "Game code found"}, {"hooks: tick=1", "Per-frame hook installed"}, {"first tick", "Game reached the playable world"}, {"objects created", "Menu objects created"}, {"panel placed at", "Menu placed in front of you"}, {"frame uploaded", "Menu picture drawn"}, {"finger tip tracked", "Finger circle tracked on your hand"}};
-    for (String[] c : checks) sb.append(raw.contains(c[0]) ? "  OK       " : "  not yet  ").append(c[1]).append('\n');
-    StringBuilder prob = new StringBuilder(); for (String l : raw.split("\n")) { String u = l.toLowerCase(); if (u.contains("fail") || u.contains("not found") || u.contains("missing") || u.contains("exception") || u.contains("no usable")) prob.append("  ! ").append(l.trim()).append('\n'); }
-    if (prob.length() > 0) sb.append("\nPROBLEMS\n").append(prob);
-    if (!said.isEmpty()) sb.append("\nWHAT THE GAME SAID\n  ").append(said.replace("\n", "\n  ")).append('\n');
-    if (!crash.isEmpty()) sb.append("\nTHE GAME CRASHED\n  ").append(crash.replace("\n", "\n  ")).append('\n');
+    boolean epicOk = netCheck().contains("reachable (answered");
+    boolean crashed = raw.contains("CRASH sig=");
+    String[][] q = {
+      {"Game is running", running ? "1" : "0"},
+      {"Internet reaches Epic", epicOk ? "1" : "0"},
+      {"VEAPT started in the game", raw.contains("VEAPT payload starting") ? "1" : "0"},
+      {"Found the game code", raw.contains("game classes ok") ? "1" : "0"},
+      {"Hook installed", raw.contains("hooks: tick=1") ? "1" : "0"},
+      {"Game got into the world", raw.contains("first tick") ? "1" : "0"},
+      {"Menu drawn", (raw.contains("frame uploaded")) ? "1" : "0"},
+      {"Finger circle tracked", raw.contains("finger tip tracked") ? "1" : "0"},
+      {"No crash", crashed ? "0" : "1"}};
+    StringBuilder sb = new StringBuilder(); for (String[] r : q) sb.append(r[1].equals("1") ? "YES  " : "NO   ").append(r[0]).append('\n');
+    if (crashed) { String c = ""; for (String l : raw.split("\n")) if (l.contains("CRASH sig=")) c = l.substring(l.indexOf("CRASH")).trim(); sb.append("\n").append(c).append('\n'); }
+    if (raw.isEmpty()) sb.append("\n(no log yet - launch the game, wait a minute, press Show log again)\n");
     log.say(sb.toString());
   }
   void restore() throws Exception {
