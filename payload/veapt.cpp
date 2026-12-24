@@ -907,7 +907,7 @@ static void tick() {
     }
   }
   if (fp_failed_f) { bool f = false; field_static_set_value(fp_failed_f, &f); }
-  if (rm_outdated_off >= 0) { Obj rm = staticObj(K_RoomMgr, "<Instance>k__BackingField"); if (rm) *at<bool>(rm, rm_outdated_off) = false; }
+  if (rm_outdated_off >= 0) { Obj rm = staticObj(K_RoomMgr, "<Instance>k__BackingField"); if (rm) { *at<bool>(rm, rm_outdated_off) = false; *at<float>(rm, 0x70) = 999999.f; *at<float>(rm, 0x80) = 999999.f; *at<float>(rm, 0xD4) = 999999.f; } }
   // server diagnostics: log EOS state periodically
   static int srvDbg = 0; static bool srvFirst = true;
   if (++srvDbg >= 600) {
@@ -1126,10 +1126,13 @@ static void worker() {
   // RoomManager: patch CheckVersion→RET so it never fires the EOS version search,
   // and patch set_Outdated→RET so nothing can flip the flag. Also clear Outdated per-frame in tick().
   if (K_RoomMgr) {
-    Patch p_cv, p_so;
+    Patch p_cv, p_so, p_merge, p_lost, p_fl;
     patchSet(p_cv, method(K_RoomMgr, "CheckVersion", 0), true, {A64_RET});
     patchSet(p_so, methodSig(K_RoomMgr, "set_Outdated", {"System.Boolean"}), true, {A64_RET});
-    vlog("RoomManager patched: CheckVersion=%d set_Outdated=%d", !p_cv.bad, !p_so.bad);
+    patchSet(p_merge, method(K_RoomMgr, "Merge", 2), true, {A64_RET});
+    patchSet(p_lost, method(K_RoomMgr, "Lost", 0), true, {A64_RET});
+    patchSet(p_fl, method(K_RoomMgr, "ForceLeave", 0), true, {A64_RET});
+    vlog("RoomManager patched: CV=%d SO=%d Merge=%d Lost=%d FL=%d", !p_cv.bad, !p_so.bad, !p_merge.bad, !p_lost.bad, !p_fl.bad);
   }
   // create the menu surface lazily on the main thread (first tick) is safer, but quads only need Unity calls from an attached thread:
   // we create them from the first tick instead
