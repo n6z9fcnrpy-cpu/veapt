@@ -733,13 +733,18 @@ static void actMag() {
   g_desc = "Magazine spawned";
 }
 static void actSpawnGun() {
+  // auto-enable no-despawn so spawned guns survive in lobby
+  if (!C.noDespawn) { C.noDespawn = true; *MODS[M_NODESPAWN].on = true; applyAll(); saveCfg(); }
   Obj gh = staticObj(K_GunHands, "<Instance>k__BackingField");
   if (gh && g_ghGive) {
     int slot = 0, type = g_gunType; void* a[2] = {&slot, &type}; call(g_ghGive, gh, a);
     char buf[64]; snprintf(buf, sizeof buf, "Gun %d → right hand", g_gunType); g_desc = buf;
     vlog("actSpawnGun via GunHands.Give slot=0 type=%d", g_gunType); return;
   }
-  Obj ar = staticObj(K_Armory, "<Instance>k__BackingField"); if (!ar || !g_makePersonal) { g_desc = "No armory"; vlog("actSpawnGun: armory=%p makePersonal=%p gh=%p", ar, g_makePersonal, gh); return; }
+  Obj ar = staticObj(K_Armory, "<Instance>k__BackingField");
+  if (!ar || !g_makePersonal) {
+    g_desc = "No armory — try in a match"; vlog("actSpawnGun: armory=%p makePersonal=%p gh=%p", ar, g_makePersonal, gh); return;
+  }
   Obj cm = camMain(); if (!cm) return; Obj ct = trOf(cm); V3 p = posOf(ct) + fwdOf(ct) * 0.6f + V3{0, -0.2f, 0}; Q4 q = {0, 0, 0, 1};
   void* a[3] = {&g_gunType, &p, &q}; call(g_makePersonal, ar, a);
   char buf[64]; snprintf(buf, sizeof buf, "Gun type %d spawned", g_gunType); g_desc = buf;
