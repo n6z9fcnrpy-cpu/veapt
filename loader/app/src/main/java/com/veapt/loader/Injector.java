@@ -88,6 +88,15 @@ final class Injector {
     String n = run("ls " + dst + "/*.wav 2>/dev/null | wc -l").trim();
     log.say("sounds installed for the game: " + n + "\nPut 16-bit PCM .wav files in " + DIR + "/sounds (or Downloads), press Sounds again, then open the SOUNDS tab in the VEAPT menu.");
   }
+  void showLog() throws Exception {
+    if (!checkRoot()) return;
+    log.say("---- veapt.log (last 40 lines) ----");
+    try { log.say(run("tail -n 40 /sdcard/Android/data/" + PKG + "/files/veapt.log").trim()); } catch (Exception e) { log.say("no veapt.log yet (the payload has not started, or the game was never launched after Inject)"); }
+    log.say("---- logcat VEAPT (last 30) ----");
+    try { log.say(run("logcat -d -s VEAPT:I | tail -n 30").trim()); } catch (Exception e) { log.say("no logcat output"); }
+    log.say("---- crash/fatal lines for the game ----");
+    try { log.say(run("logcat -d | grep -E 'FATAL|Fatal signal|" + PKG + "' | tail -n 15").trim()); } catch (Exception e) { log.say("none"); }
+  }
   void restore() throws Exception {
     if (!checkRoot()) return; if (!new File(DIR).exists() && !run("[ -f " + DIR + "/original.apk ] && echo y || echo n").contains("y")) { log.say("no original.apk backup found in " + DIR); return; }
     log.say("restoring the original game"); run("pm uninstall " + PKG); log.say(run("cp " + DIR + "/original.apk " + TMP + "/orig.apk && chmod 644 " + TMP + "/orig.apk && pm install -r -d " + TMP + "/orig.apk").trim());

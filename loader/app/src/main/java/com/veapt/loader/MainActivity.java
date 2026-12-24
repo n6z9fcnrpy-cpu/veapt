@@ -17,6 +17,7 @@ public class MainActivity extends Activity {
     LinearLayout row = new LinearLayout(this); row.setGravity(Gravity.CENTER_VERTICAL); row.setPadding(0, 24, 0, 24);
     row.addView(btn("Check root", () -> new Injector(this, this::say).checkRoot()));
     row.addView(btn("Inject", () -> new Injector(this, this::say).inject()));
+    row.addView(btn("Show log", () -> new Injector(this, this::say).showLog()));
     row.addView(btn("Sounds", () -> new Injector(this, this::say).sounds()));
     row.addView(btn("Restore original", () -> new Injector(this, this::say).restore()));
     Button launch = new Button(this); launch.setText("Launch game"); launch.setOnClickListener(v -> { Intent i = getPackageManager().getLaunchIntentForPackage(Injector.PKG); if (i != null) startActivity(i); else say("game not installed"); }); row.addView(launch);
