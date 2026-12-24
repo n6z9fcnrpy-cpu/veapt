@@ -1,0 +1,30 @@
+# VEAPT progress (saved 2026-12-23 ~20:15)
+
+## State
+- Loader APK built + signed: project/dist/VEAPT-Loader.apk  (sha256 ef3b313fb79e5c2824c73a3414d4ef6a8f865f293a4fc8fbcfd7b1fde70ab581)
+- Payload (libmain.so proxy + VEAPT menu) compiled: project/build/libmain.so. NOT tested on a headset.
+- Verified on Mac: patcher output on the real v1.9 APK passes unzip/zipalign/apksigner; shipped payload == patched libmain.so; game's original libmain kept as libmain_orig.so.
+- GitHub: repo n6z9fcnrpy-cpu/veapt is PRIVATE, release v1.0 exists. Anonymous links return 404 (private) -> the user's link "didn't work". Fix pending a visibility decision.
+
+## What is built
+Loader: Check root / Inject (backup to /sdcard/VEAPT, patch, sign with on-device key, reinstall, restore save) / Sounds / Restore original / Launch.
+Menu tabs: COMBAT, MOVE, PULL, SPAWN, VISUAL, AIM, SOUNDS, CURRENT, SETTINGS. Open: both grips + both triggers 0.7s. Finger circle on poking fingertip.
+Mods: god mode, inf ammo, heal, spawn mag, speed boost, super jump, long arms, noclip, pull (trigger/grip), platforms, heli/car spawn, ESP markers, camera(drone) timer off, aim assist, soundboard (WAV PCM16, local only).
+
+## Key technical facts
+- Unity 6000.6.12f1 IL2CPP, metadata v108 (needed Cpp2IL built from source). Class dump: dump_cpp2il/DiffableCs/Assembly-CSharp.
+- Game package com.sef.THEWARRR; GameActivity lib "game"; libmain.so = NativeLoader JNI_OnLoad. Payload proxies libmain.so, hooks Unity message methods by swapping MethodInfo.methodPointer (WarNet.Update, GorillaBodyRig.LateUpdate, Gun.Update), patches code with mprotect (WarNet.Apply/Die/Bleed, Gun.TakeRound, Drones.Spend).
+- Local rig = GameMenu.Instance.rig; fingertip = GorillaBodyRig.FingerTip(left, out tip).
+- Reviewer fixes applied (FindObjectsOfType 2-arg, class-cache, pinning, etc.).
+
+## Not built on purpose
+Kicking / anything acting on other players; unbanner / ban or fair-play bypass; anything for public servers.
+
+## Requested, NOT started yet (user said do the link first)
+1. Use the user's logo image (purple V with top hat + green VR goggles) as logo (launcher icon, menu, boot screen).
+2. Cooler menu + new ideas.
+3. Custom loading screen inside the game.
+4. Simpler download link.
+
+## If something fails, user says one of
+NO ROOT / [n/7] step / ERROR line / NO MENU / [FAIL] stage / CRASH ON START / <mod> DOES NOTHING / CAN'T CONNECT. Log: /sdcard/Android/data/com.sef.THEWARRR/files/veapt.log
