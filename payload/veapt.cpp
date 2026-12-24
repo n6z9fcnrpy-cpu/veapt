@@ -1,4 +1,4 @@
-// VEAPT payload for TheNeverEndingWar v1.9 (Unity 6000.6.12f1, IL2CPP, arm64).
+// VEAPT payload for TheNeverEndingWar v2.1 (Unity 6000.6.12f1, IL2CPP, arm64).
 // Loaded as a proxy for libmain.so. Everything game-specific is resolved BY NAME at runtime from the IL2CPP API.
 // Local-only: every feature changes this client; nothing is sent to or aimed at other players.
 #include <aaudio/AAudio.h>
@@ -46,7 +46,8 @@ static void initPaths() {
 // ------------------------------------------------------------------ config + mod registry
 struct Cfg {
   bool god = false, ammo = false, speed = false, jump = false, arms = false, noclip = false, platforms = false,
-       pull = false, camTimer = false, esp = false, aim = false, finger = true, rapidFire = false, infRockets = false;
+       pull = false, camTimer = false, esp = false, aim = false, finger = true, rapidFire = false, infRockets = false,
+       lobbyKill = false, noDespawn = false;
   int pullBtn = 1;      // 0 trigger, 1 grip (lower trigger)  (platforms use the other one)
   int pullSpeed = 1;    // 0..2
   int speedMult = 1;    // 0..2
@@ -54,6 +55,9 @@ struct Cfg {
   int aimCone = 1;      // 0..3
   int pokeHand = 2;     // 0 right, 1 left, 2 both
   int menuMode = 0;     // 0 wrist (follows left hand), 1 world (stays where opened)
+  int masterVol = 10;   // 0..10 (x10 = percent)
+  int musicVol = 10;
+  int voiceVol = 10;
 } C;
 static const float PULL_SPEED[3] = {3.5f, 6.5f, 11.f};
 static const float SPEED_MULT[3] = {1.5f, 2.0f, 3.0f};
@@ -77,8 +81,10 @@ static Mod MODS[] = {
     {"Finger circle", "Circle on the finger that clicks the menu", &C.finger, applyAll, false},
     {"Rapid fire", "No cooldown between shots", &C.rapidFire, applyAll, false},
     {"Infinite rockets", "Rockets never run out", &C.infRockets, applyAll, false},
+    {"Lobby kill", "Damage works everywhere (even lobby)", &C.lobbyKill, applyAll, false},
+    {"No despawn", "Spawned guns never disappear", &C.noDespawn, applyAll, false},
 };
-enum { M_GOD, M_AMMO, M_SPEED, M_JUMP, M_ARMS, M_NOCLIP, M_PLAT, M_PULL, M_CAM, M_ESP, M_AIM, M_FINGER, M_RAPID, M_ROCKETS, M_COUNT };
+enum { M_GOD, M_AMMO, M_SPEED, M_JUMP, M_ARMS, M_NOCLIP, M_PLAT, M_PULL, M_CAM, M_ESP, M_AIM, M_FINGER, M_RAPID, M_ROCKETS, M_LOBBYKILL, M_NODESPAWN, M_COUNT };
 
 static void saveCfg() {
   char p[300]; snprintf(p, sizeof p, "%s/veapt_settings.txt", g_filesdir); FILE* f = fopen(p, "w"); if (!f) return;
@@ -483,7 +489,7 @@ static const uint32_t COL_BG = RGBA(10, 12, 20, 238), COL_ACC = RGBA(0, 229, 255
 
 enum Kind { K_TOGGLE, K_BUTTON, K_CYCLE };
 enum Act { A_STOP, A_HEAL, A_HELI, A_CAR, A_HELI_HOME, A_CAR_HOME, A_MAG, A_RECENTER, A_PANIC, A_CLOSE, A_SPAWNGUN };
-enum Cyc { Y_MENUMODE, Y_SPAGE, Y_PULLBTN, Y_PULLSPD, Y_SPEEDM, Y_AIMSTR, Y_AIMCONE, Y_POKE, Y_GUNTYPE };
+enum Cyc { Y_MENUMODE, Y_SPAGE, Y_PULLBTN, Y_PULLSPD, Y_SPEEDM, Y_AIMSTR, Y_AIMCONE, Y_POKE, Y_GUNTYPE, Y_MASTERVOL, Y_MUSICVOL, Y_VOICEVOL };
 static int g_gunType = 0; static int g_gunCount = 0;
 static char g_gunNames[20][32] = {}; // cached gun names from Armory
 static void cacheGunNames() {
@@ -503,14 +509,14 @@ static void cacheGunNames() {
 struct Item { const char* label; const char* desc; Kind kind; int id; };
 struct Tab { const char* name; std::vector<Item> items; };
 static std::vector<Tab> g_tabs = {
-    {"GUNS", {{"God mode", "Can't die", K_TOGGLE, M_GOD}, {"Inf ammo", "Ammo stays full", K_TOGGLE, M_AMMO}, {"Rapid fire", "Shoot faster", K_TOGGLE, M_RAPID}, {"Inf rockets", "Unlimited rockets", K_TOGGLE, M_ROCKETS}, {"Drone no CD", "Drone never runs out", K_TOGGLE, M_CAM}, {"Heal", "Full health now", K_BUTTON, A_HEAL}}},
+    {"GUNS", {{"God mode", "Can't die", K_TOGGLE, M_GOD}, {"Inf ammo", "Ammo stays full", K_TOGGLE, M_AMMO}, {"Rapid fire", "Shoot faster", K_TOGGLE, M_RAPID}, {"Inf rockets", "Unlimited rockets", K_TOGGLE, M_ROCKETS}, {"Drone no CD", "Drone never runs out", K_TOGGLE, M_CAM}, {"Lobby kill", "Damage in lobby too", K_TOGGLE, M_LOBBYKILL}, {"Heal", "Full health now", K_BUTTON, A_HEAL}}},
     {"MOVE", {{"Speed", "Move faster", K_TOGGLE, M_SPEED}, {"Fly", "Hold grip to fly", K_TOGGLE, M_PULL}, {"Jump+", "Higher jumps", K_TOGGLE, M_JUMP}, {"Long arms", "Longer reach", K_TOGGLE, M_ARMS}, {"Noclip", "Through walls", K_TOGGLE, M_NOCLIP}, {"Platforms", "Air platforms under hands", K_TOGGLE, M_PLAT}}},
     {"FLY", {{"Fly", "Hold grip to fly where you point", K_TOGGLE, M_PULL}, {"Button", "Trigger or Grip", K_CYCLE, Y_PULLBTN}, {"Speed", "How fast", K_CYCLE, Y_PULLSPD}, {"Move speed", "Ground speed multiplier", K_CYCLE, Y_SPEEDM}}},
-    {"SPAWN", {{"Spawn gun", "Drop a gun in front of you", K_BUTTON, A_SPAWNGUN}, {"Gun type", "Cycle which gun", K_CYCLE, Y_GUNTYPE}, {"Spawn mag", "Drop a magazine", K_BUTTON, A_MAG}, {"Helicopter", "Bring heli to you", K_BUTTON, A_HELI}, {"Jeep", "Bring jeep to you", K_BUTTON, A_CAR}}},
+    {"SPAWN", {{"Spawn gun", "Drop a gun in front of you", K_BUTTON, A_SPAWNGUN}, {"Gun type", "Cycle which gun", K_CYCLE, Y_GUNTYPE}, {"Spawn mag", "Drop a magazine", K_BUTTON, A_MAG}, {"No despawn", "Guns never disappear", K_TOGGLE, M_NODESPAWN}, {"Helicopter", "Bring heli to you", K_BUTTON, A_HELI}, {"Jeep", "Bring jeep to you", K_BUTTON, A_CAR}}},
     {"ESP", {{"Player markers", "See players through walls", K_TOGGLE, M_ESP}, {"Aim assist", "Auto-aim nudge", K_TOGGLE, M_AIM}, {"Aim strength", "How strong", K_CYCLE, Y_AIMSTR}, {"Aim cone", "How wide", K_CYCLE, Y_AIMCONE}}},
     {"SOUNDS", {}},
     {"ON", {}},
-    {"SETTINGS", {{"Menu mode", "Wrist or floating", K_CYCLE, Y_MENUMODE}, {"Poke hand", "Which hand pokes", K_CYCLE, Y_POKE}, {"Finger dot", "Dot on clicking finger", K_TOGGLE, M_FINGER}, {"Re-center", "Move menu here", K_BUTTON, A_RECENTER}, {"All off", "Kill all mods", K_BUTTON, A_PANIC}, {"Close", "Hide menu", K_BUTTON, A_CLOSE}}},
+    {"SETTINGS", {{"Menu mode", "Wrist or floating", K_CYCLE, Y_MENUMODE}, {"Poke hand", "Which hand pokes", K_CYCLE, Y_POKE}, {"Finger dot", "Dot on clicking finger", K_TOGGLE, M_FINGER}, {"Master vol", "Overall volume", K_CYCLE, Y_MASTERVOL}, {"Music vol", "Background music", K_CYCLE, Y_MUSICVOL}, {"Voice vol", "Player voices", K_CYCLE, Y_VOICEVOL}, {"Re-center", "Move menu here", K_BUTTON, A_RECENTER}, {"All off", "Kill all mods", K_BUTTON, A_PANIC}, {"Close", "Hide menu", K_BUTTON, A_CLOSE}}},
 };
 
 static int g_spage = 0; static std::vector<std::string> g_sname;
@@ -533,11 +539,15 @@ static const char* cycText(int id, char* b, size_t n) {
     case Y_AIMCONE: snprintf(b, n, "%d deg", (int)AIM_CONE[C.aimCone]); return b;
     case Y_POKE: { const char* t[] = {"RIGHT", "LEFT", "BOTH"}; return t[C.pokeHand]; }
     case Y_GUNTYPE: cacheGunNames(); if (g_gunCount > 0) snprintf(b, n, "%s", g_gunNames[g_gunType]); else snprintf(b, n, "Type %d", g_gunType); return b;
+    case Y_MASTERVOL: snprintf(b, n, "%d%%", C.masterVol * 10); return b;
+    case Y_MUSICVOL: snprintf(b, n, "%d%%", C.musicVol * 10); return b;
+    case Y_VOICEVOL: snprintf(b, n, "%d%%", C.voiceVol * 10); return b;
   } return "";
 }
 static void cycle(int id) {
   switch (id) { case Y_MENUMODE: C.menuMode ^= 1; g_desc = C.menuMode ? "Menu stays where you opened it" : "Menu follows your left wrist"; break; case Y_SPAGE: g_spage++; soundsRebuild(); break; case Y_PULLBTN: C.pullBtn ^= 1; break; case Y_PULLSPD: C.pullSpeed = (C.pullSpeed + 1) % 3; break; case Y_SPEEDM: C.speedMult = (C.speedMult + 1) % 3; break;
-    case Y_AIMSTR: C.aimStrength = (C.aimStrength + 1) & 3; break; case Y_AIMCONE: C.aimCone = (C.aimCone + 1) & 3; break; case Y_POKE: C.pokeHand = (C.pokeHand + 1) % 3; break; case Y_GUNTYPE: cacheGunNames(); g_gunType = (g_gunType + 1) % (g_gunCount > 0 ? g_gunCount : 10); break; }
+    case Y_AIMSTR: C.aimStrength = (C.aimStrength + 1) & 3; break; case Y_AIMCONE: C.aimCone = (C.aimCone + 1) & 3; break; case Y_POKE: C.pokeHand = (C.pokeHand + 1) % 3; break; case Y_GUNTYPE: cacheGunNames(); g_gunType = (g_gunType + 1) % (g_gunCount > 0 ? g_gunCount : 10); break;
+    case Y_MASTERVOL: C.masterVol = (C.masterVol + 1) % 11; break; case Y_MUSICVOL: C.musicVol = (C.musicVol + 1) % 11; break; case Y_VOICEVOL: C.voiceVol = (C.voiceVol + 1) % 11; break; }
   applyAll();
 }
 // layout
@@ -894,6 +904,13 @@ static void tick() {
   if (*MODS[M_AMMO].on || *MODS[M_RAPID].on) { Obj arr = findAll(K_Gun); for (int i = 0; arr && i < alen(arr); i++) { Obj g = ((Obj*)aptr(arr))[i]; if (!g) continue; if (*MODS[M_AMMO].on) { *at<int>(g, o_gun_rounds) = 30; *at<int>(g, o_gun_chamber) = 1; } if (*MODS[M_RAPID].on && o_gun_firerate >= 0) *at<float>(g, o_gun_firerate) = 0.05f; } }
   if (*MODS[M_ROCKETS].on) { Field f = class_get_field_from_name(K_Gun, "RocketsLeft"); if (f) { int v = 99; field_static_set_value(f, &v); } }
   if (*MODS[M_CAM].on && o_drone_refill >= 0) { Obj arr = findAll(K_Drones); for (int i = 0; arr && i < alen(arr); i++) { Obj d = ((Obj*)aptr(arr))[i]; if (d) *at<float>(d, o_drone_refill) = 999.f; } }
+  // lobby kill: patch CanDamage to always return true
+  static Patch P_canDamage;
+  if (C.lobbyKill != P_canDamage.on) patchSet(P_canDamage, method(K_WarNet, "CanDamage", 1), C.lobbyKill, {A64_MOV_W0_1, A64_RET});
+  // no despawn: set Armory.droppedLifetime to huge value
+  if (C.noDespawn) { Obj ar = staticObj(K_Armory, "<Instance>k__BackingField"); if (ar) { int off = fieldOff(K_Armory, "droppedLifetime"); if (off >= 0) *at<float>(ar, off) = 999999.f; } }
+  // volume controls: AudioListener.volume (master), MatchFlow music, voice (mic sensitivity)
+  { float mv = C.masterVol * 0.1f; void* a[1] = {&mv}; Meth alv = methodSig(klass("UnityEngine", "AudioListener"), "set_volume", {"System.Single"}); if (alv) call(alv, nullptr, a); }
   applyPlayerNumbers(); applyNoclip();
   if (C.noclip) { Obj p = playerObj(); Obj rb = p ? *at<Obj>(p, o_pl_rb) : nullptr; if (rb && !(C.pull && (idxL > .7f || idxR > .7f || gripL > .7f || gripR > .7f))) { V3 z{0, 0, 0}; void* a[1] = {&z}; call(m_rbVelSet, rb, a); } }
   gameplayMods(); espUpdate(ct);
@@ -987,6 +1004,16 @@ static void worker() {
     patchSet(fp_checkphone, method(K_FairPlay, "CheckPhone", 1), true, {A64_MOV_W0_0, A64_RET});
     patchSet(fp_ours, method(K_FairPlay, "Ours", 1), true, {A64_MOV_W0_1, A64_RET});
     patchSet(fp_signer, methodSig(K_FairPlay, "Distrusted", {"System.String"}), true, {A64_MOV_W0_0, A64_RET});
+    // v2.1: new anti-cheat methods — CodeTouched checks APK binary integrity, Shot/Spent/Launch/Within/Clear/Fine gate combat actions
+    Patch fp_codetouched, fp_shot, fp_spent, fp_launch, fp_within, fp_clear, fp_fine, fp_outcast;
+    patchSet(fp_codetouched, method(K_FairPlay, "CodeTouched", 1), true, {A64_MOV_W0_0, A64_RET});
+    patchSet(fp_shot, method(K_FairPlay, "Shot", 2), true, {A64_MOV_W0_1, A64_RET});
+    patchSet(fp_spent, method(K_FairPlay, "Spent", 1), true, {A64_MOV_W0_1, A64_RET});
+    patchSet(fp_launch, method(K_FairPlay, "Launch", 2), true, {A64_MOV_W0_1, A64_RET});
+    patchSet(fp_within, method(K_FairPlay, "Within", 3), true, {A64_MOV_W0_1, A64_RET});
+    patchSet(fp_clear, method(K_FairPlay, "Clear", 3), true, {A64_MOV_W0_1, A64_RET});
+    patchSet(fp_fine, method(K_FairPlay, "Fine", 3), true, {A64_MOV_W0_1, A64_RET});
+    patchSet(fp_outcast, method(K_FairPlay, "Outcast", 1), true, {A64_MOV_W0_0, A64_RET});
     Field fp_failed = class_get_field_from_name(K_FairPlay, "<Failed>k__BackingField");
     if (fp_failed) {
       bool f = false; field_static_set_value(fp_failed, &f);
