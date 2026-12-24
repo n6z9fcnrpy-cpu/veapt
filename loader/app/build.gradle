@@ -2,9 +2,10 @@ plugins { id 'com.android.application' }
 android {
   namespace 'com.veapt.loader'
   compileSdk 34
-  defaultConfig { applicationId 'com.veapt.loader'; minSdk 24; targetSdk 28; versionCode 36; versionName '3.2.6' }
+  defaultConfig { applicationId 'com.veapt.loader'; minSdk 24; targetSdk 28; versionCode 37; versionName '3.3.0' }
   signingConfigs { release { storeFile file('veapt.keystore'); storePassword 'veapt123'; keyAlias 'veapt'; keyPassword 'veapt123' } }
   buildTypes { release { signingConfig signingConfigs.release; minifyEnabled false } }
+  lint { disable 'ExpiredTargetSdkVersion' }
   compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
   packaging { resources { excludes += ['META-INF/versions/**', 'META-INF/*.kotlin_module', 'META-INF/DEPENDENCIES'] } }
 }

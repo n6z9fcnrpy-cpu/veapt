@@ -108,9 +108,53 @@ final class Injector {
   void sounds() throws Exception {
     if (!checkRoot()) return; String dst = "/sdcard/Android/data/" + PKG + "/files/sounds";
     run("mkdir -p " + DIR + "/sounds " + dst);
+    // convert any MP3/OGG/M4A to 16-bit PCM WAV before copying
+    for (String src : new String[]{DIR + "/sounds", "/sdcard/Download"}) {
+      try {
+        String files = run("ls " + src + "/*.mp3 " + src + "/*.ogg " + src + "/*.m4a " + src + "/*.MP3 2>/dev/null || true").trim();
+        for (String f : files.split("\n")) {
+          f = f.trim(); if (f.isEmpty() || f.startsWith("ls:")) continue;
+          String base = f.substring(f.lastIndexOf('/') + 1).replaceAll("\\.[^.]+$", "");
+          String wavOut = dst + "/" + base + ".wav";
+          try { convertToWav(f, wavOut); log.say("converted: " + base); } catch (Exception e) { log.say("skip " + base + ": " + e.getMessage()); }
+        }
+      } catch (Exception ignored) {}
+    }
     run("for f in " + DIR + "/sounds/*.wav /sdcard/Download/*.wav; do [ -f \"$f\" ] && cp \"$f\" " + dst + "/; done; chmod 666 " + dst + "/* 2>/dev/null; true");
     String n = run("ls " + dst + "/*.wav 2>/dev/null | wc -l").trim();
-    log.say("sounds installed for the game: " + n + "\nPut 16-bit PCM .wav files in " + DIR + "/sounds (or Downloads), press Sounds again, then open the SOUNDS tab in the VEAPT menu.");
+    log.say("sounds installed for the game: " + n + "\nPut .wav or .mp3 files in " + DIR + "/sounds (or Downloads), press Sounds again, then open the SOUNDS tab in the VEAPT menu.");
+  }
+  private void convertToWav(String inPath, String outPath) throws Exception {
+    android.media.MediaExtractor ex = new android.media.MediaExtractor();
+    ex.setDataSource(inPath);
+    int track = -1; android.media.MediaFormat fmt = null;
+    for (int i = 0; i < ex.getTrackCount(); i++) { fmt = ex.getTrackFormat(i); if (fmt.getString(android.media.MediaFormat.KEY_MIME).startsWith("audio/")) { track = i; break; } }
+    if (track < 0) throw new Exception("no audio track");
+    ex.selectTrack(track);
+    String mime = fmt.getString(android.media.MediaFormat.KEY_MIME);
+    int rate = fmt.getInteger(android.media.MediaFormat.KEY_SAMPLE_RATE);
+    int ch = fmt.getInteger(android.media.MediaFormat.KEY_CHANNEL_COUNT);
+    android.media.MediaCodec codec = android.media.MediaCodec.createDecoderByType(mime);
+    android.media.MediaFormat outFmt = android.media.MediaFormat.createAudioFormat(mime, rate, ch);
+    codec.configure(outFmt, null, null, 0); codec.start();
+    java.io.ByteArrayOutputStream pcm = new java.io.ByteArrayOutputStream();
+    android.media.MediaCodec.BufferInfo info = new android.media.MediaCodec.BufferInfo();
+    boolean done = false;
+    while (!done) {
+      int inIdx = codec.dequeueInputBuffer(10000);
+      if (inIdx >= 0) { java.nio.ByteBuffer buf = codec.getInputBuffer(inIdx); int read = ex.readSampleData(buf, 0); if (read < 0) { codec.queueInputBuffer(inIdx, 0, 0, 0, android.media.MediaCodec.BUFFER_FLAG_END_OF_STREAM); } else { codec.queueInputBuffer(inIdx, 0, read, ex.getSampleTime(), 0); ex.advance(); } }
+      int outIdx = codec.dequeueOutputBuffer(info, 10000);
+      if (outIdx >= 0) { java.nio.ByteBuffer buf = codec.getOutputBuffer(outIdx); byte[] chunk = new byte[info.size]; buf.get(chunk); pcm.write(chunk); codec.releaseOutputBuffer(outIdx, false); if ((info.flags & android.media.MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) done = true; }
+    }
+    codec.stop(); codec.release(); ex.release();
+    byte[] raw = pcm.toByteArray(); int dataLen = raw.length, fileLen = 36 + dataLen;
+    try (FileOutputStream out = new FileOutputStream(outPath); java.io.DataOutputStream d = new java.io.DataOutputStream(out)) {
+      d.writeBytes("RIFF"); d.writeInt(Integer.reverseBytes(fileLen)); d.writeBytes("WAVE");
+      d.writeBytes("fmt "); d.writeInt(Integer.reverseBytes(16)); d.writeShort(Short.reverseBytes((short)1));
+      d.writeShort(Short.reverseBytes((short)ch)); d.writeInt(Integer.reverseBytes(rate));
+      d.writeInt(Integer.reverseBytes(rate * ch * 2)); d.writeShort(Short.reverseBytes((short)(ch * 2))); d.writeShort(Short.reverseBytes((short)16));
+      d.writeBytes("data"); d.writeInt(Integer.reverseBytes(dataLen)); d.write(raw);
+    }
   }
   /** Self-update: check GitHub latest, download, install over this app with root. Returns true if an update was started. */
   boolean selfUpdate(boolean install) throws Exception {
