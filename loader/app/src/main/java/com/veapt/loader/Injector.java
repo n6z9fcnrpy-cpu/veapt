@@ -78,7 +78,8 @@ final class Injector {
     run("mkdir -p " + DIR + "/backup");
     if (gameInstalled) {
       String uid = run("stat -c %u /data/data/" + PKG).trim();
-      run("[ -f " + DIR + "/original.apk ] || cp " + src + " " + DIR + "/original.apk");
+      // always update the backup if the installed APK is different (e.g. user upgraded 1.8→2.1)
+      run("if [ ! -f " + DIR + "/original.apk ] || ! cmp -s " + src + " " + DIR + "/original.apk; then cp " + src + " " + DIR + "/original.apk; fi");
       run("tar -C /data/data -cf " + DIR + "/backup/data.tar " + PKG + " 2>/dev/null || cp -a /data/data/" + PKG + " " + DIR + "/backup/data_dir");
       run("mkdir -p " + DIR + "/backup/ext && { [ -d /sdcard/Android/data/" + PKG + " ] && cp -a /sdcard/Android/data/" + PKG + " " + DIR + "/backup/ext/ || true; }");
     }
