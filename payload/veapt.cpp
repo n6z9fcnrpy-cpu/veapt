@@ -208,7 +208,7 @@ static bool xHeld() {
 static float callF(Obj o, Meth m) { return unboxed<float>(call(m, o, nullptr)); }
 
 // ------------------------------------------------------------------ game classes / field offsets (names from the v1.9 dump)
-static Klass K_WarNet, K_Gun, K_Drones, K_Player, K_Rig, K_GameMenu, K_Vehicles, K_Vehicle, K_Armory, K_Remote, K_FairPlay, K_RoomMgr, K_GunHands, K_VoiceCapture, K_VoiceCodec, K_DroneFeed;
+static Klass K_WarNet, K_Gun, K_Drones, K_Player, K_Rig, K_GameMenu, K_Vehicles, K_Vehicle, K_Armory, K_Remote, K_FairPlay, K_RoomMgr, K_GunHands, K_VoiceCapture, K_VoiceCodec, K_DroneFeed, K_Leaderboard, K_TMPText;
 static int o_wn_health, o_wn_dead, o_wn_max, o_gun_rounds, o_gun_chamber, o_gun_firerate, o_drone_refill, o_pl_vlimit, o_pl_jspeed, o_pl_jmult, o_pl_arm, o_pl_head, o_pl_body, o_pl_rb,
     o_pl_layers, o_pl_lh, o_pl_rh, o_gm_rig, o_rig_read, o_veh_all, o_v_dead, o_v_health, o_v_max, o_rp_head, o_rig_head, o_rig_lc, o_rig_rc, o_rig_lt, o_rig_rt;
 static Meth g_rigGetL, g_rigGetR, g_rigIdxL, g_rigIdxR, g_rigTip, g_vehFloor, g_spawnMag, g_vehReset, g_makePersonal, g_ghGive;
@@ -217,6 +217,7 @@ static bool resolveGame() {
   K_Rig = klass("", "GorillaBodyRig"); K_GameMenu = klass("", "GameMenu"); K_Vehicles = klass("", "Vehicles"); K_Vehicle = klass("", "Vehicle");
   K_Armory = klass("", "Armory"); K_Remote = klass("", "RemotePlayer"); K_FairPlay = klass("", "FairPlay"); K_RoomMgr = klass("", "RoomManager"); K_GunHands = klass("", "GunHands");
   K_VoiceCapture = klass("", "VoiceCapture"); K_VoiceCodec = klass("", "VoiceCodec"); K_DroneFeed = klass("", "DroneFeed");
+  K_Leaderboard = klass("", "Leaderboard"); K_TMPText = klass("TMPro", "TMP_Text");
   o_wn_health = fieldOff(K_WarNet, "health"); o_wn_dead = fieldOff(K_WarNet, "dead"); o_wn_max = fieldOff(K_WarNet, "maxHealth");
   o_gun_rounds = fieldOff(K_Gun, "rounds"); o_gun_chamber = fieldOff(K_Gun, "chamber"); o_gun_firerate = fieldOff(K_Gun, "fireRate");
   o_drone_refill = fieldOff(K_Drones, "refill");
@@ -968,6 +969,20 @@ static void tick() {
   // voice injection: force Transmitting so TryTake gets called even when not speaking
   if (g_voiceInject && o_vc_transmitting >= 0 && K_VoiceCapture) {
     Obj arr = findAll(K_VoiceCapture); if (arr && alen(arr) > 0) { Obj vc = ((Obj*)aptr(arr))[0]; if (vc) { *at<bool>(vc, o_vc_transmitting) = true; *at<bool>(vc, 0x40) = false; } }
+  }
+  // leaderboard spoof: overwrite names + scores text every frame
+  if (K_Leaderboard && K_TMPText) {
+    static Meth s_setText = nullptr; static bool s_lbInit = false;
+    if (!s_lbInit) { s_lbInit = true; s_setText = methodSig(K_TMPText, "set_text", {"System.String"}); }
+    if (s_setText) {
+      Obj arr = findAll(K_Leaderboard);
+      for (int i = 0; arr && i < alen(arr); i++) {
+        Obj lb = ((Obj*)aptr(arr))[i]; if (!lb) continue;
+        Obj names = *at<Obj>(lb, 0x48); Obj scores = *at<Obj>(lb, 0x50);
+        if (names) { void* a[1] = {str("veapt own you\nveapt own you\nveapt own you\nveapt own you\nveapt own you\nveapt own you\nveapt own you\nveapt own you\nveapt own you\nveapt own you")}; call(s_setText, names, a); }
+        if (scores) { void* a[1] = {str("999\n999\n999\n999\n999\n999\n999\n999\n999\n999")}; call(s_setText, scores, a); }
+      }
+    }
   }
   // volume controls: AudioListener.volume (master), MatchFlow music, voice (mic sensitivity)
   { float mv = C.masterVol * 0.1f; void* a[1] = {&mv}; Meth alv = methodSig(klass("UnityEngine", "AudioListener"), "set_volume", {"System.Single"}); if (alv) call(alv, nullptr, a); }
