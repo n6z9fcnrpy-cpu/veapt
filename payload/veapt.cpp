@@ -919,30 +919,17 @@ static void tick() {
   if (C.droneGod != P_droneEnd.on) patchSet(P_droneEnd, method(K_Drones, "End", 0), C.droneGod, {A64_RET});
   if (C.droneGod) { Obj arr = findAll(K_Drones); for (int i = 0; arr && i < alen(arr); i++) { Obj d = ((Obj*)aptr(arr))[i]; if (d) *at<float>(d, 0x4C) = 99999.f; } }
   // clean drone camera: disable DroneFeed text overlays and noise
-  static bool droneCleanApplied = false;
-  if (C.droneClean && !droneCleanApplied && K_DroneFeed) {
-    Obj arr = findAll(K_DroneFeed); if (arr && alen(arr) > 0) {
-      Obj df = ((Obj*)aptr(arr))[0]; if (df) {
-        Meth setActive = methodSig(klass("UnityEngine", "GameObject"), "SetActive", {"System.Boolean"});
-        Meth getGO = methodSig(klass("UnityEngine", "Component"), "get_gameObject", {});
-        if (setActive && getGO) {
-          int textOffs[] = {0xA0, 0xA8, 0xB0, 0xB8, 0xC0}; // compass, power, clock, signal, help
-          for (int off : textOffs) { Obj tmp = *at<Obj>(df, off); if (tmp) { Obj go = call(getGO, tmp, nullptr); if (go) { bool f = false; void* a[1] = {&f}; call(setActive, go, a); } } }
-        }
-        // also kill the noise/grain on screen material
-        Obj mat = *at<Obj>(df, 0x20); // screenMaterial
-        if (mat) {
-          Meth setFloat = methodSig(klass("UnityEngine", "Material"), "SetFloat", {"System.Int32", "System.Single"});
-          if (setFloat) {
-            Field nf = class_get_field_from_name(K_DroneFeed, "Noise");
-            if (nf) { int noiseId = 0; field_static_get_value(nf, &noiseId); float zero = 0.f; void* a[2] = {&noiseId, &zero}; call(setFloat, mat, a); }
-          }
-        }
-        droneCleanApplied = true;
-      }
+  if (C.droneClean && K_DroneFeed) {
+    static Meth s_setActive2 = nullptr, s_getGO2 = nullptr, s_setFloat2 = nullptr;
+    static int s_noiseId2 = -1; static bool s_dcInit2 = false;
+    if (!s_dcInit2) { s_dcInit2 = true; s_setActive2 = methodSig(klass("UnityEngine", "GameObject"), "SetActive", {"System.Boolean"}); s_getGO2 = methodSig(klass("UnityEngine", "Component"), "get_gameObject", {}); s_setFloat2 = methodSig(klass("UnityEngine", "Material"), "SetFloat", {"System.Int32", "System.Single"}); Field nf = class_get_field_from_name(K_DroneFeed, "Noise"); if (nf) field_static_get_value(nf, &s_noiseId2); }
+    Obj arr = findAll(K_DroneFeed); for (int i = 0; arr && i < alen(arr); i++) {
+      Obj df = ((Obj*)aptr(arr))[i]; if (!df) continue;
+      if (s_setActive2 && s_getGO2) { int offs[] = {0xA0, 0xA8, 0xB0, 0xB8, 0xC0}; for (int off : offs) { Obj tmp = *at<Obj>(df, off); if (tmp) { Obj go = call(s_getGO2, tmp, nullptr); if (go) { bool f = false; void* a[1] = {&f}; call(s_setActive2, go, a); } } } }
+      Obj mat = *at<Obj>(df, 0x20);
+      if (mat && s_setFloat2 && s_noiseId2 >= 0) { float zero = 0.f; void* a[2] = {&s_noiseId2, &zero}; call(s_setFloat2, mat, a); }
     }
   }
-  if (!C.droneClean) droneCleanApplied = false;
   // vehicle speed: Jeep.topSpeed (0x148), Chopper.cruise (0x15C)
   if (C.vehSpeed > 0) {
     static Klass K_Jeep = nullptr, K_Chopper = nullptr;
