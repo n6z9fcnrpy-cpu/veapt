@@ -37,3 +37,8 @@ NO ROOT / [n/7] step / ERROR line / NO MENU / [FAIL] stage / CRASH ON START / <m
 - Menu open = X + top (index) trigger. Pull = grip by default.
 - Fixed: second Inject duplicate zip entry.
 - Still open: game stuck on "loading into game" (cause unknown; Show log now diagnoses).
+
+## Update 21:00 (v1.4)
+- User: game crashed per log, finger circles gone, menu was world-locked but wanted it on the WRIST; saw boot screen but log said menu not drawn (log bug: boot frame not counted).
+- Added: wrist-attached menu (left hand) as default, Settings > Menu mode WRIST/WORLD; crash catcher in payload (logs INSIDE VEAPT vs game, pc/lr+module); session-only log parsing; REPORT CODE (VP-S.C.H.T.N.B.F.X.R.) in Show log; finger tip tracked log.
+- Decode REPORT CODE: S started, C classes ok, H hook ok, T game scene live, N Epic reachable, B menu/boot frame drawn, F finger tip tracked, X crash (0 none,1 game,2 VEAPT), R game running.

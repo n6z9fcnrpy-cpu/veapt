@@ -107,17 +107,18 @@ final class Injector {
   void showLog() throws Exception {
     if (!checkRoot()) return;
     String raw = ""; try { raw = run("tail -n 300 /sdcard/Android/data/" + PKG + "/files/veapt.log"); } catch (Exception e) { }
+    int ses = raw.lastIndexOf("=== VEAPT payload starting"); if (ses > 0) raw = raw.substring(ses);   // only the latest launch
     boolean running = false; try { running = !run("pidof " + PKG).trim().isEmpty(); } catch (Exception e) { }
     String net = netCheck(); boolean epicOk = net.contains("reachable (answered");
-    boolean started = raw.contains("VEAPT payload starting"), classes = raw.contains("game classes ok"), hooks = raw.contains("hooks: tick=1"), firstTick = raw.contains("first tick"), objs = raw.contains("objects created"), placed = raw.contains("panel placed at"), frame = raw.contains("menu frame uploaded");
+    boolean started = raw.contains("VEAPT payload starting"), classes = raw.contains("game classes ok"), hooks = raw.contains("hooks: tick=1"), firstTick = raw.contains("first tick"), objs = raw.contains("objects created"), placed = raw.contains("panel placed at"), frame = raw.contains("menu frame uploaded") || raw.contains("boot frame uploaded"), tip = raw.contains("finger tip tracked");
     int ticks = -1; double lastT = 0; java.util.regex.Matcher m = java.util.regex.Pattern.compile("\\[\\s*([0-9.]+)s\\] alive ticks=(\\d+)").matcher(raw); while (m.find()) { lastT = Double.parseDouble(m.group(1)); ticks = Integer.parseInt(m.group(2)); }
-    String crash = ""; try { crash = run("logcat -d | grep -E 'FATAL EXCEPTION|Fatal signal' | tail -n 2").trim(); } catch (Exception e) { }
+    String crash = ""; for (String l : raw.split("\n")) if (l.contains("CRASH sig=")) crash = l.substring(l.indexOf("CRASH")).trim(); boolean ours = crash.contains("INSIDE VEAPT");
     String said = ""; try { said = run("logcat -d -t 600 | grep -iE 'EOS|epic|login|auth|timed out|unable to resolve|connection' | tail -n 4").trim(); } catch (Exception e) { }
     StringBuilder sb = new StringBuilder();
     // ---- plain-English verdict ----
     sb.append("WHAT IS GOING ON\n");
     String why, suspect, tryThis;
-    if (!crash.isEmpty() && !running) { why = "The game crashed."; suspect = "Most likely my payload hit a bug in this game build."; tryThis = "Press Restore original to get the normal game back, then send me the line under THE GAME CRASHED below."; }
+    if (!crash.isEmpty()) { why = "The game crashed on its last launch" + (ours ? ", and the crash was INSIDE VEAPT." : ", but the crash was in the game or engine, not in the VEAPT code."); suspect = ours ? "A bug in my payload on this build. The line under THE GAME CRASHED says exactly where." : "Possibly caused by VEAPT changing something, or the game itself crashing on the patched copy."; tryThis = "Tell me the REPORT CODE at the top. If the game will not start at all, press Restore original."; }
     else if (raw.isEmpty()) { why = "VEAPT has not run inside the game yet."; suspect = "The game was not launched since Inject, or Inject did not finish."; tryThis = "Press Inject, wait for DONE, launch the game, wait 60 seconds, then press Show log again."; }
     else if (!running) { why = "The game is not running right now, so this log is from an earlier launch."; suspect = "n/a"; tryThis = "Launch the game, wait 60 seconds (or until it gets stuck), then press Show log again."; }
     else if (!started) { why = "The game is running but VEAPT never started inside it."; suspect = "The game launched an unpatched copy, or the install did not take."; tryThis = "Press Inject again and make sure it ends with DONE."; }
@@ -128,9 +129,11 @@ final class Injector {
     else if (!placed) { why = "The game is running and VEAPT is hooked, but the menu has not been opened yet."; suspect = "n/a"; tryThis = "In the game hold X plus the top (index) trigger."; }
     else if (!frame) { why = "The menu was placed but no picture was sent to the screen."; suspect = "The menu texture could not be created."; tryThis = "Send me the PROBLEMS lines below."; }
     else { why = "Everything inside VEAPT worked: the game loaded and the menu picture was drawn."; suspect = "If you still do not see the menu, it may be drawn in the wrong place."; tryThis = "Hold X plus the top trigger, then press the Re-center button inside the menu (SETTINGS tab), and tell me what you see."; }
+    String code = "VP-S" + (started ? 1 : 0) + "C" + (classes ? 1 : 0) + "H" + (hooks ? 1 : 0) + "T" + (firstTick ? 1 : 0) + "N" + (epicOk ? 1 : 0) + "B" + (frame ? 1 : 0) + "F" + (tip ? 1 : 0) + "X" + (crash.isEmpty() ? 0 : (ours ? 2 : 1)) + "R" + (running ? 1 : 0);
+    sb.append("REPORT CODE: ").append(code).append("   (read this to the developer)\n\n");
     sb.append("  ").append(why).append("\n\nWHAT I SUSPECT\n  ").append(suspect).append("\n\nTRY THIS\n  ").append(tryThis).append("\n\n");
     sb.append("CHECKS\n  game running: ").append(running ? "yes" : "no").append("\n  ").append(net).append('\n');
-    String[][] checks = {{"VEAPT payload starting", "VEAPT started inside the game"}, {"game classes ok", "Game code found"}, {"hooks: tick=1", "Per-frame hook installed"}, {"first tick", "Game reached the playable world"}, {"objects created", "Menu objects created"}, {"panel placed at", "Menu placed in front of you"}, {"menu frame uploaded", "Menu picture drawn"}};
+    String[][] checks = {{"VEAPT payload starting", "VEAPT started inside the game"}, {"game classes ok", "Game code found"}, {"hooks: tick=1", "Per-frame hook installed"}, {"first tick", "Game reached the playable world"}, {"objects created", "Menu objects created"}, {"panel placed at", "Menu placed in front of you"}, {"frame uploaded", "Menu picture drawn"}, {"finger tip tracked", "Finger circle tracked on your hand"}};
     for (String[] c : checks) sb.append(raw.contains(c[0]) ? "  OK       " : "  not yet  ").append(c[1]).append('\n');
     StringBuilder prob = new StringBuilder(); for (String l : raw.split("\n")) { String u = l.toLowerCase(); if (u.contains("fail") || u.contains("not found") || u.contains("missing") || u.contains("exception") || u.contains("no usable")) prob.append("  ! ").append(l.trim()).append('\n'); }
     if (prob.length() > 0) sb.append("\nPROBLEMS\n").append(prob);
