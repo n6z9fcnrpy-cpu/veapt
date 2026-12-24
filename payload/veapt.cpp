@@ -47,7 +47,7 @@ static void initPaths() {
 struct Cfg {
   bool god = false, ammo = false, speed = false, jump = false, arms = false, noclip = false, platforms = false,
        pull = false, camTimer = false, esp = false, aim = false, finger = true, rapidFire = false, infRockets = false,
-       lobbyKill = false, noDespawn = false, droneGod = false, droneClean = false;
+       lobbyKill = false, noDespawn = false, droneGod = false, droneClean = false, noRecoil = false, hitMarker = false;
   int pullBtn = 1;      // 0 trigger, 1 grip (lower trigger)  (platforms use the other one)
   int pullSpeed = 1;    // 0..2
   int speedMult = 1;    // 0..2
@@ -88,8 +88,10 @@ static Mod MODS[] = {
     {"No despawn", "Spawned guns never disappear", &C.noDespawn, applyAll, false},
     {"Drone god", "Drone can't be destroyed", &C.droneGod, applyAll, false},
     {"Clean cam", "No grain/text on drone camera", &C.droneClean, applyAll, false},
+    {"No recoil", "Guns have zero kickback", &C.noRecoil, applyAll, false},
+    {"Hit marker", "Dot showing where your gun aims", &C.hitMarker, applyAll, false},
 };
-enum { M_GOD, M_AMMO, M_SPEED, M_JUMP, M_ARMS, M_NOCLIP, M_PLAT, M_PULL, M_CAM, M_ESP, M_AIM, M_FINGER, M_RAPID, M_ROCKETS, M_LOBBYKILL, M_NODESPAWN, M_DRONEGOD, M_DRONECLEAN, M_COUNT };
+enum { M_GOD, M_AMMO, M_SPEED, M_JUMP, M_ARMS, M_NOCLIP, M_PLAT, M_PULL, M_CAM, M_ESP, M_AIM, M_FINGER, M_RAPID, M_ROCKETS, M_LOBBYKILL, M_NODESPAWN, M_DRONEGOD, M_DRONECLEAN, M_NORECOIL, M_HITMARKER, M_COUNT };
 
 static void saveCfg() {
   char p[300]; snprintf(p, sizeof p, "%s/veapt_settings.txt", g_filesdir); FILE* f = fopen(p, "w"); if (!f) return;
@@ -268,7 +270,7 @@ static Obj handT(int hand /*0 R 1 L*/) {
   if (!alive(t)) { Obj p = staticObj(K_Player, "<Instance>k__BackingField"); t = p ? *at<Obj>(p, hand ? o_pl_lh : o_pl_rh) : nullptr; }
   return alive(t) ? t : nullptr;
 }
-static Obj playerObj() { Obj p = staticObj(K_Player, "<Instance>k__BackingField"); if (p != g_player) { g_player = p; g_origSet = false; } return g_player; }
+static Obj playerObj() { Obj p = staticObj(K_Player, "_instance"); if (!p) p = staticObj(K_Player, "<Instance>k__BackingField"); if (p != g_player) { g_player = p; g_origSet = false; } return g_player; }
 
 static void applyPlayerNumbers() {
   Obj p = playerObj(); if (!p) return;
@@ -485,7 +487,7 @@ static void hookVoiceCapture() {
 // ------------------------------------------------------------------ menu
 static const int SW = 800, SH = 560; static const float PANEL_W = 0.88f, PANEL_H = 0.616f;
 static float g_pw = PANEL_W, g_ph = PANEL_H;
-static Surf g_surf; static Quad g_panel, g_fingerQ[2], g_fingerQHot[2];
+static Surf g_surf; static Quad g_panel, g_fingerQ[2], g_fingerQHot[2], g_hitQ;
 static bool g_open = false, g_dirty = true, g_bootDone = false; static double g_openAt = 0, g_bootStart = 0;
 static V3 g_pc; static float g_pyaw = 0; static V3 g_pn, g_pr, g_pu;   // panel centre, yaw, normal(to viewer), right, up
 static int g_tab = 0, g_hover = -1; static std::string g_desc = "Poke with the circled fingertip.";
@@ -514,7 +516,7 @@ static void cacheGunNames() {
 struct Item { const char* label; const char* desc; Kind kind; int id; };
 struct Tab { const char* name; std::vector<Item> items; };
 static std::vector<Tab> g_tabs = {
-    {"COMBAT", {{"God mode", "Can't take damage", K_TOGGLE, M_GOD}, {"Inf ammo", "Never run out", K_TOGGLE, M_AMMO}, {"Rapid fire", "No fire delay", K_TOGGLE, M_RAPID}, {"Inf rockets", "Unlimited RPG", K_TOGGLE, M_ROCKETS}, {"Lobby kill", "Damage in lobby", K_TOGGLE, M_LOBBYKILL}, {"Heal", "Full HP now", K_BUTTON, A_HEAL}}},
+    {"COMBAT", {{"God mode", "Can't take damage", K_TOGGLE, M_GOD}, {"Inf ammo", "Never run out", K_TOGGLE, M_AMMO}, {"Rapid fire", "No fire delay", K_TOGGLE, M_RAPID}, {"Inf rockets", "1-hand rapid RPG", K_TOGGLE, M_ROCKETS}, {"No recoil", "Zero kickback", K_TOGGLE, M_NORECOIL}, {"Hit marker", "Aim dot on guns", K_TOGGLE, M_HITMARKER}, {"Lobby kill", "Damage in lobby", K_TOGGLE, M_LOBBYKILL}, {"Heal", "Full HP now", K_BUTTON, A_HEAL}}},
     {"MOVE", {{"Speed", "Move faster", K_TOGGLE, M_SPEED}, {"Move speed", "How fast", K_CYCLE, Y_SPEEDM}, {"Jump+", "Higher jumps", K_TOGGLE, M_JUMP}, {"Long arms", "Longer reach", K_TOGGLE, M_ARMS}, {"Fly", "Point and fly", K_TOGGLE, M_PULL}, {"Fly button", "Trigger/Grip", K_CYCLE, Y_PULLBTN}, {"Fly speed", "How fast", K_CYCLE, Y_PULLSPD}, {"Noclip", "Through walls", K_TOGGLE, M_NOCLIP}, {"Platforms", "Air platforms", K_TOGGLE, M_PLAT}}},
     {"DRONE", {{"No cooldown", "Instant reuse", K_TOGGLE, M_CAM}, {"Clean cam", "No grain/HUD", K_TOGGLE, M_DRONECLEAN}, {"Invincible", "Can't crash", K_TOGGLE, M_DRONEGOD}, {"Drone speed", "How fast", K_CYCLE, Y_DRONESPD}}},
     {"SPAWN", {{"Spawn gun", "Drop gun here", K_BUTTON, A_SPAWNGUN}, {"Gun type", "Which gun", K_CYCLE, Y_GUNTYPE}, {"Spawn mag", "Drop ammo", K_BUTTON, A_MAG}, {"No despawn", "Guns stay forever", K_TOGGLE, M_NODESPAWN}, {"Helicopter", "Spawn heli", K_BUTTON, A_HELI}, {"Jeep", "Spawn jeep", K_BUTTON, A_CAR}, {"Veh speed", "Car/heli speed", K_CYCLE, Y_VEHSPD}}},
@@ -723,7 +725,13 @@ static void actMag() {
   g_desc = "Magazine spawned";
 }
 static void actSpawnGun() {
-  Obj ar = staticObj(K_Armory, "<Instance>k__BackingField"); if (!ar || !g_makePersonal) { g_desc = "No armory"; vlog("actSpawnGun: armory=%p makePersonal=%p", ar, g_makePersonal); return; }
+  Obj gh = staticObj(K_GunHands, "<Instance>k__BackingField");
+  if (gh && g_ghGive) {
+    int slot = 0, type = g_gunType; void* a[2] = {&slot, &type}; call(g_ghGive, gh, a);
+    char buf[64]; snprintf(buf, sizeof buf, "Gun %d → right hand", g_gunType); g_desc = buf;
+    vlog("actSpawnGun via GunHands.Give slot=0 type=%d", g_gunType); return;
+  }
+  Obj ar = staticObj(K_Armory, "<Instance>k__BackingField"); if (!ar || !g_makePersonal) { g_desc = "No armory"; vlog("actSpawnGun: armory=%p makePersonal=%p gh=%p", ar, g_makePersonal, gh); return; }
   Obj cm = camMain(); if (!cm) return; Obj ct = trOf(cm); V3 p = posOf(ct) + fwdOf(ct) * 0.6f + V3{0, -0.2f, 0}; Q4 q = {0, 0, 0, 1};
   void* a[3] = {&g_gunType, &p, &q}; call(g_makePersonal, ar, a);
   char buf[64]; snprintf(buf, sizeof buf, "Gun type %d spawned", g_gunType); g_desc = buf;
@@ -898,7 +906,7 @@ static void tick() {
     }
   }
   if (*MODS[M_GOD].on) { Obj w = staticObj(K_WarNet, "<Instance>k__BackingField"); if (w) { *at<float>(w, o_wn_health) = *at<float>(w, o_wn_max); } }
-  if (*MODS[M_AMMO].on || *MODS[M_RAPID].on) { Obj arr = findAll(K_Gun); for (int i = 0; arr && i < alen(arr); i++) { Obj g = ((Obj*)aptr(arr))[i]; if (!g) continue; if (*MODS[M_AMMO].on) { *at<int>(g, o_gun_rounds) = 30; *at<int>(g, o_gun_chamber) = 1; *at<bool>(g, 0x1DC) = false; } if (*MODS[M_RAPID].on) *at<float>(g, 0x28C) = 0.f; } }
+  if (*MODS[M_AMMO].on || *MODS[M_RAPID].on || *MODS[M_NORECOIL].on || *MODS[M_ROCKETS].on) { Obj arr = findAll(K_Gun); for (int i = 0; arr && i < alen(arr); i++) { Obj g = ((Obj*)aptr(arr))[i]; if (!g) continue; if (*MODS[M_AMMO].on) { *at<int>(g, o_gun_rounds) = 30; *at<int>(g, o_gun_chamber) = 1; *at<bool>(g, 0x1DC) = false; } if (*MODS[M_RAPID].on) *at<float>(g, 0x28C) = 0.f; if (*MODS[M_NORECOIL].on) { *at<float>(g, 0x54) = 0.f; *at<float>(g, 0x58) = 0.f; *at<V3>(g, 0x230) = {0, 0, 0}; } if (*MODS[M_ROCKETS].on) { *at<bool>(g, 0x7A) = false; if (*at<bool>(g, 0x78)) *at<float>(g, 0x28C) = 0.f; } } }
   if (*MODS[M_ROCKETS].on) { Field f = class_get_field_from_name(K_Gun, "RocketsLeft"); if (f) { int v = 99; field_static_set_value(f, &v); } }
   // drone mods: no cooldown, no distance limit, speed boost, invincible, clean camera
   if (K_Drones && (*MODS[M_CAM].on || C.droneSpeed > 0)) { Obj arr = findAll(K_Drones); for (int i = 0; arr && i < alen(arr); i++) { Obj d = ((Obj*)aptr(arr))[i]; if (!d) continue;
@@ -963,6 +971,17 @@ static void tick() {
   applyPlayerNumbers(); applyNoclip();
   if (C.noclip) { Obj p = playerObj(); Obj rb = p ? *at<Obj>(p, o_pl_rb) : nullptr; if (rb && !(C.pull && (idxL > .7f || idxR > .7f || gripL > .7f || gripR > .7f))) { V3 z{0, 0, 0}; void* a[1] = {&z}; call(m_rbVelSet, rb, a); } }
   gameplayMods(); espUpdate(ct);
+  // hit marker: project a dot along gun barrel
+  if (g_hitQ.go) {
+    bool showHit = *MODS[M_HITMARKER].on && !g_open;
+    if (showHit) {
+      Obj arr = findAll(K_Gun); Obj gt = nullptr;
+      for (int i = 0; arr && i < alen(arr) && !gt; i++) { Obj g = ((Obj*)aptr(arr))[i]; if (g) gt = trOf(g); }
+      if (gt) { V3 gp = posOf(gt), gf = fwdOf(gt); V3 hp = gp + gf * 50.f; setPos(g_hitQ.tr, hp); setRot(g_hitQ.tr, rotOf(ct)); setScale(g_hitQ.tr, V3{0.15f, 0.15f, 1}); goActive(g_hitQ.go, true); }
+      else showHit = false;
+    }
+    if (!showHit) goActive(g_hitQ.go, false);
+  }
   // open/close: X held + top (index) trigger. Falls back to both grips + both triggers if X cannot be read.
   bool combo = (xHeld() && (idxL > .8f || idxR > .8f)) || (gripL > .85f && gripR > .85f && idxL > .85f && idxR > .85f);
   static bool comboWas = false; if (combo && !comboWas && nowSec() > g_comboT) { if (g_open) closeMenu(); else openMenu(); g_comboT = nowSec() + 0.6; } comboWas = combo;
@@ -1081,9 +1100,14 @@ static void worker() {
     }
     vlog("FairPlay patched (update/begin/look/checks/ours/distrusted)");
   } else vlog("FairPlay class not found (no anti-cheat to patch)");
-  // RoomManager: let CheckVersion run (so version attributes get set for matchmaking)
-  // but force Outdated=false per-frame in tick() so "update needed" never shows.
-  if (K_RoomMgr) vlog("RoomManager found — Outdated will be cleared per-frame");
+  // RoomManager: patch CheckVersion→RET so it never fires the EOS version search,
+  // and patch set_Outdated→RET so nothing can flip the flag. Also clear Outdated per-frame in tick().
+  if (K_RoomMgr) {
+    Patch p_cv, p_so;
+    patchSet(p_cv, method(K_RoomMgr, "CheckVersion", 0), true, {A64_RET});
+    patchSet(p_so, methodSig(K_RoomMgr, "set_Outdated", {"System.Boolean"}), true, {A64_RET});
+    vlog("RoomManager patched: CheckVersion=%d set_Outdated=%d", !p_cv.bad, !p_so.bad);
+  }
   // create the menu surface lazily on the main thread (first tick) is safer, but quads only need Unity calls from an attached thread:
   // we create them from the first tick instead
   for (;;) { sleep(10); installCrashHandler(); vlog("alive ticks=%d open=%d boot=%d", g_ticks.load(), (int)g_open, (int)g_bootShown); }
@@ -1100,6 +1124,8 @@ static void makeObjectsOnce() {
     if (g_ringQ[h].go) { buildRingTex(g_ringQ[h], RGBA(255, 255, 255, 255)); goActive(g_ringQ[h].go, false); }
     if (g_ringHotQ[h].go) { buildRingTex(g_ringHotQ[h], RGBA(46, 230, 120, 255)); goActive(g_ringHotQ[h].go, false); }
   }
+  g_hitQ = makeQuad(32, 32, 5);
+  if (g_hitQ.go) { Surf hs; hs.init(32, 32); disc(hs, 16, 16, 0, 6, RGBA(255, 40, 40, 220)); disc(hs, 16, 16, 0, 2, RGBA(255, 255, 255, 255)); uploadQuad(g_hitQ, hs.px.data()); goActive(g_hitQ.go, false); }
   applyAll(); vlog("objects created");
 }
 
