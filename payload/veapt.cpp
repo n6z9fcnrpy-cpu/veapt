@@ -47,7 +47,7 @@ static void initPaths() {
 struct Cfg {
   bool god = false, ammo = false, speed = false, jump = false, arms = false, noclip = false, platforms = false,
        pull = false, camTimer = false, esp = false, aim = false, finger = true, rapidFire = false, infRockets = false,
-       lobbyKill = false, noDespawn = false;
+       lobbyKill = false, noDespawn = false, droneGod = false, droneClean = false;
   int pullBtn = 1;      // 0 trigger, 1 grip (lower trigger)  (platforms use the other one)
   int pullSpeed = 1;    // 0..2
   int speedMult = 1;    // 0..2
@@ -58,11 +58,14 @@ struct Cfg {
   int masterVol = 10;   // 0..10 (x10 = percent)
   int musicVol = 10;
   int voiceVol = 10;
+  int droneSpeed = 1;   // 0..2 (1x, 2x, 4x)
+  int vehSpeed = 1;     // 0..2 (1x, 2x, 4x)
 } C;
 static const float PULL_SPEED[3] = {3.5f, 6.5f, 11.f};
 static const float SPEED_MULT[3] = {1.5f, 2.0f, 3.0f};
 static const float AIM_STRENGTH[4] = {0.15f, 0.35f, 0.6f, 1.0f};
 static const float AIM_CONE[4] = {5.f, 10.f, 18.f, 30.f};
+static const float VEH_SPEED_MULT[3] = {1.f, 2.f, 4.f};
 
 struct Mod { const char* name; const char* desc; bool* on; void (*apply)(); bool failed; };
 static void applyAll();
@@ -83,8 +86,10 @@ static Mod MODS[] = {
     {"Infinite rockets", "Rockets never run out", &C.infRockets, applyAll, false},
     {"Lobby kill", "Damage works everywhere (even lobby)", &C.lobbyKill, applyAll, false},
     {"No despawn", "Spawned guns never disappear", &C.noDespawn, applyAll, false},
+    {"Drone god", "Drone can't be destroyed", &C.droneGod, applyAll, false},
+    {"Clean cam", "No grain/text on drone camera", &C.droneClean, applyAll, false},
 };
-enum { M_GOD, M_AMMO, M_SPEED, M_JUMP, M_ARMS, M_NOCLIP, M_PLAT, M_PULL, M_CAM, M_ESP, M_AIM, M_FINGER, M_RAPID, M_ROCKETS, M_LOBBYKILL, M_NODESPAWN, M_COUNT };
+enum { M_GOD, M_AMMO, M_SPEED, M_JUMP, M_ARMS, M_NOCLIP, M_PLAT, M_PULL, M_CAM, M_ESP, M_AIM, M_FINGER, M_RAPID, M_ROCKETS, M_LOBBYKILL, M_NODESPAWN, M_DRONEGOD, M_DRONECLEAN, M_COUNT };
 
 static void saveCfg() {
   char p[300]; snprintf(p, sizeof p, "%s/veapt_settings.txt", g_filesdir); FILE* f = fopen(p, "w"); if (!f) return;
@@ -199,7 +204,7 @@ static bool xHeld() {
 static float callF(Obj o, Meth m) { return unboxed<float>(call(m, o, nullptr)); }
 
 // ------------------------------------------------------------------ game classes / field offsets (names from the v1.9 dump)
-static Klass K_WarNet, K_Gun, K_Drones, K_Player, K_Rig, K_GameMenu, K_Vehicles, K_Vehicle, K_Armory, K_Remote, K_FairPlay, K_RoomMgr, K_GunHands, K_VoiceCapture, K_VoiceCodec;
+static Klass K_WarNet, K_Gun, K_Drones, K_Player, K_Rig, K_GameMenu, K_Vehicles, K_Vehicle, K_Armory, K_Remote, K_FairPlay, K_RoomMgr, K_GunHands, K_VoiceCapture, K_VoiceCodec, K_DroneFeed;
 static int o_wn_health, o_wn_dead, o_wn_max, o_gun_rounds, o_gun_chamber, o_gun_firerate, o_drone_refill, o_pl_vlimit, o_pl_jspeed, o_pl_jmult, o_pl_arm, o_pl_head, o_pl_body, o_pl_rb,
     o_pl_layers, o_pl_lh, o_pl_rh, o_gm_rig, o_rig_read, o_veh_all, o_v_dead, o_v_health, o_v_max, o_rp_head, o_rig_head, o_rig_lc, o_rig_rc, o_rig_lt, o_rig_rt;
 static Meth g_rigGetL, g_rigGetR, g_rigIdxL, g_rigIdxR, g_rigTip, g_vehFloor, g_spawnMag, g_vehReset, g_makePersonal, g_ghGive;
@@ -207,7 +212,7 @@ static bool resolveGame() {
   K_WarNet = klass("", "WarNet"); K_Gun = klass("", "Gun"); K_Drones = klass("", "Drones"); K_Player = klass("GorillaLocomotion", "Player");
   K_Rig = klass("", "GorillaBodyRig"); K_GameMenu = klass("", "GameMenu"); K_Vehicles = klass("", "Vehicles"); K_Vehicle = klass("", "Vehicle");
   K_Armory = klass("", "Armory"); K_Remote = klass("", "RemotePlayer"); K_FairPlay = klass("", "FairPlay"); K_RoomMgr = klass("", "RoomManager"); K_GunHands = klass("", "GunHands");
-  K_VoiceCapture = klass("", "VoiceCapture"); K_VoiceCodec = klass("", "VoiceCodec");
+  K_VoiceCapture = klass("", "VoiceCapture"); K_VoiceCodec = klass("", "VoiceCodec"); K_DroneFeed = klass("", "DroneFeed");
   o_wn_health = fieldOff(K_WarNet, "health"); o_wn_dead = fieldOff(K_WarNet, "dead"); o_wn_max = fieldOff(K_WarNet, "maxHealth");
   o_gun_rounds = fieldOff(K_Gun, "rounds"); o_gun_chamber = fieldOff(K_Gun, "chamber"); o_gun_firerate = fieldOff(K_Gun, "fireRate");
   o_drone_refill = fieldOff(K_Drones, "refill");
@@ -375,9 +380,9 @@ static aaudio_data_callback_result_t audioCb(AAudioStream*, void*, void* data, i
 static bool audioStart() {
   if (g_stream) return true; AAudioStreamBuilder* b = nullptr; if (AAudio_createStreamBuilder(&b) != AAUDIO_OK) return false;
   AAudioStreamBuilder_setDirection(b, AAUDIO_DIRECTION_OUTPUT); AAudioStreamBuilder_setFormat(b, AAUDIO_FORMAT_PCM_I16); AAudioStreamBuilder_setChannelCount(b, 2);
-  AAudioStreamBuilder_setSampleRate(b, 48000); AAudioStreamBuilder_setPerformanceMode(b, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY); AAudioStreamBuilder_setUsage(b, AAUDIO_USAGE_GAME);
+  AAudioStreamBuilder_setSampleRate(b, 48000); AAudioStreamBuilder_setPerformanceMode(b, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY); AAudioStreamBuilder_setUsage(b, AAUDIO_USAGE_MEDIA);
   AAudioStreamBuilder_setDataCallback(b, audioCb, nullptr); bool ok = AAudioStreamBuilder_openStream(b, &g_stream) == AAUDIO_OK; AAudioStreamBuilder_delete(b);
-  if (!ok) { vlog("aaudio open failed"); g_stream = nullptr; return false; } g_outRate = AAudioStream_getSampleRate(g_stream); AAudioStream_requestStart(g_stream); return true;
+  if (!ok) { vlog("aaudio open failed"); g_stream = nullptr; return false; } g_outRate = AAudioStream_getSampleRate(g_stream); AAudioStream_requestStart(g_stream); vlog("aaudio started rate=%d", g_outRate); return true;
 }
 static bool loadWav(const std::string& path, Clip& c) {
   FILE* f = fopen(path.c_str(), "rb"); if (!f) return false; std::vector<uint8_t> d; uint8_t buf[65536]; size_t r; while ((r = fread(buf, 1, sizeof buf, f)) > 0) d.insert(d.end(), buf, buf + r); fclose(f);
@@ -489,7 +494,7 @@ static const uint32_t COL_BG = RGBA(10, 12, 20, 238), COL_ACC = RGBA(0, 229, 255
 
 enum Kind { K_TOGGLE, K_BUTTON, K_CYCLE };
 enum Act { A_STOP, A_HEAL, A_HELI, A_CAR, A_HELI_HOME, A_CAR_HOME, A_MAG, A_RECENTER, A_PANIC, A_CLOSE, A_SPAWNGUN };
-enum Cyc { Y_MENUMODE, Y_SPAGE, Y_PULLBTN, Y_PULLSPD, Y_SPEEDM, Y_AIMSTR, Y_AIMCONE, Y_POKE, Y_GUNTYPE, Y_MASTERVOL, Y_MUSICVOL, Y_VOICEVOL };
+enum Cyc { Y_MENUMODE, Y_SPAGE, Y_PULLBTN, Y_PULLSPD, Y_SPEEDM, Y_AIMSTR, Y_AIMCONE, Y_POKE, Y_GUNTYPE, Y_MASTERVOL, Y_MUSICVOL, Y_VOICEVOL, Y_DRONESPD, Y_VEHSPD };
 static int g_gunType = 0; static int g_gunCount = 0;
 static char g_gunNames[20][32] = {}; // cached gun names from Armory
 static void cacheGunNames() {
@@ -509,14 +514,14 @@ static void cacheGunNames() {
 struct Item { const char* label; const char* desc; Kind kind; int id; };
 struct Tab { const char* name; std::vector<Item> items; };
 static std::vector<Tab> g_tabs = {
-    {"GUNS", {{"God mode", "Can't die", K_TOGGLE, M_GOD}, {"Inf ammo", "Ammo stays full", K_TOGGLE, M_AMMO}, {"Rapid fire", "Shoot faster", K_TOGGLE, M_RAPID}, {"Inf rockets", "Unlimited rockets", K_TOGGLE, M_ROCKETS}, {"Drone no CD", "Drone never runs out", K_TOGGLE, M_CAM}, {"Lobby kill", "Damage in lobby too", K_TOGGLE, M_LOBBYKILL}, {"Heal", "Full health now", K_BUTTON, A_HEAL}}},
-    {"MOVE", {{"Speed", "Move faster", K_TOGGLE, M_SPEED}, {"Fly", "Hold grip to fly", K_TOGGLE, M_PULL}, {"Jump+", "Higher jumps", K_TOGGLE, M_JUMP}, {"Long arms", "Longer reach", K_TOGGLE, M_ARMS}, {"Noclip", "Through walls", K_TOGGLE, M_NOCLIP}, {"Platforms", "Air platforms under hands", K_TOGGLE, M_PLAT}}},
-    {"FLY", {{"Fly", "Hold grip to fly where you point", K_TOGGLE, M_PULL}, {"Button", "Trigger or Grip", K_CYCLE, Y_PULLBTN}, {"Speed", "How fast", K_CYCLE, Y_PULLSPD}, {"Move speed", "Ground speed multiplier", K_CYCLE, Y_SPEEDM}}},
-    {"SPAWN", {{"Spawn gun", "Drop a gun in front of you", K_BUTTON, A_SPAWNGUN}, {"Gun type", "Cycle which gun", K_CYCLE, Y_GUNTYPE}, {"Spawn mag", "Drop a magazine", K_BUTTON, A_MAG}, {"No despawn", "Guns never disappear", K_TOGGLE, M_NODESPAWN}, {"Helicopter", "Bring heli to you", K_BUTTON, A_HELI}, {"Jeep", "Bring jeep to you", K_BUTTON, A_CAR}}},
-    {"ESP", {{"Player markers", "See players through walls", K_TOGGLE, M_ESP}, {"Aim assist", "Auto-aim nudge", K_TOGGLE, M_AIM}, {"Aim strength", "How strong", K_CYCLE, Y_AIMSTR}, {"Aim cone", "How wide", K_CYCLE, Y_AIMCONE}}},
+    {"COMBAT", {{"God mode", "Can't take damage", K_TOGGLE, M_GOD}, {"Inf ammo", "Never run out", K_TOGGLE, M_AMMO}, {"Rapid fire", "No fire delay", K_TOGGLE, M_RAPID}, {"Inf rockets", "Unlimited RPG", K_TOGGLE, M_ROCKETS}, {"Lobby kill", "Damage in lobby", K_TOGGLE, M_LOBBYKILL}, {"Heal", "Full HP now", K_BUTTON, A_HEAL}}},
+    {"MOVE", {{"Speed", "Move faster", K_TOGGLE, M_SPEED}, {"Move speed", "How fast", K_CYCLE, Y_SPEEDM}, {"Jump+", "Higher jumps", K_TOGGLE, M_JUMP}, {"Long arms", "Longer reach", K_TOGGLE, M_ARMS}, {"Fly", "Point and fly", K_TOGGLE, M_PULL}, {"Fly button", "Trigger/Grip", K_CYCLE, Y_PULLBTN}, {"Fly speed", "How fast", K_CYCLE, Y_PULLSPD}, {"Noclip", "Through walls", K_TOGGLE, M_NOCLIP}, {"Platforms", "Air platforms", K_TOGGLE, M_PLAT}}},
+    {"DRONE", {{"No cooldown", "Instant reuse", K_TOGGLE, M_CAM}, {"Clean cam", "No grain/HUD", K_TOGGLE, M_DRONECLEAN}, {"Invincible", "Can't crash", K_TOGGLE, M_DRONEGOD}, {"Drone speed", "How fast", K_CYCLE, Y_DRONESPD}}},
+    {"SPAWN", {{"Spawn gun", "Drop gun here", K_BUTTON, A_SPAWNGUN}, {"Gun type", "Which gun", K_CYCLE, Y_GUNTYPE}, {"Spawn mag", "Drop ammo", K_BUTTON, A_MAG}, {"No despawn", "Guns stay forever", K_TOGGLE, M_NODESPAWN}, {"Helicopter", "Spawn heli", K_BUTTON, A_HELI}, {"Jeep", "Spawn jeep", K_BUTTON, A_CAR}, {"Veh speed", "Car/heli speed", K_CYCLE, Y_VEHSPD}}},
+    {"ESP", {{"Player ESP", "See through walls", K_TOGGLE, M_ESP}, {"Aim assist", "Auto-aim", K_TOGGLE, M_AIM}, {"Strength", "How strong", K_CYCLE, Y_AIMSTR}, {"Cone", "How wide", K_CYCLE, Y_AIMCONE}}},
     {"SOUNDS", {}},
     {"ON", {}},
-    {"SETTINGS", {{"Menu mode", "Wrist or floating", K_CYCLE, Y_MENUMODE}, {"Poke hand", "Which hand pokes", K_CYCLE, Y_POKE}, {"Finger dot", "Dot on clicking finger", K_TOGGLE, M_FINGER}, {"Master vol", "Overall volume", K_CYCLE, Y_MASTERVOL}, {"Music vol", "Background music", K_CYCLE, Y_MUSICVOL}, {"Voice vol", "Player voices", K_CYCLE, Y_VOICEVOL}, {"Re-center", "Move menu here", K_BUTTON, A_RECENTER}, {"All off", "Kill all mods", K_BUTTON, A_PANIC}, {"Close", "Hide menu", K_BUTTON, A_CLOSE}}},
+    {"SETTINGS", {{"Menu mode", "Wrist/floating", K_CYCLE, Y_MENUMODE}, {"Poke hand", "L/R/Both", K_CYCLE, Y_POKE}, {"Finger dot", "Pointer dot", K_TOGGLE, M_FINGER}, {"Master vol", "Volume", K_CYCLE, Y_MASTERVOL}, {"Music vol", "Music", K_CYCLE, Y_MUSICVOL}, {"Voice vol", "Voices", K_CYCLE, Y_VOICEVOL}, {"Re-center", "Move menu here", K_BUTTON, A_RECENTER}, {"All off", "Kill all mods", K_BUTTON, A_PANIC}, {"Close", "Close menu", K_BUTTON, A_CLOSE}}},
 };
 
 static int g_spage = 0; static std::vector<std::string> g_sname;
@@ -542,12 +547,15 @@ static const char* cycText(int id, char* b, size_t n) {
     case Y_MASTERVOL: snprintf(b, n, "%d%%", C.masterVol * 10); return b;
     case Y_MUSICVOL: snprintf(b, n, "%d%%", C.musicVol * 10); return b;
     case Y_VOICEVOL: snprintf(b, n, "%d%%", C.voiceVol * 10); return b;
+    case Y_DRONESPD: { const char* t[] = {"1x", "2x", "4x"}; return t[C.droneSpeed]; }
+    case Y_VEHSPD: { const char* t[] = {"1x", "2x", "4x"}; return t[C.vehSpeed]; }
   } return "";
 }
 static void cycle(int id) {
   switch (id) { case Y_MENUMODE: C.menuMode ^= 1; g_desc = C.menuMode ? "Menu stays where you opened it" : "Menu follows your left wrist"; break; case Y_SPAGE: g_spage++; soundsRebuild(); break; case Y_PULLBTN: C.pullBtn ^= 1; break; case Y_PULLSPD: C.pullSpeed = (C.pullSpeed + 1) % 3; break; case Y_SPEEDM: C.speedMult = (C.speedMult + 1) % 3; break;
     case Y_AIMSTR: C.aimStrength = (C.aimStrength + 1) & 3; break; case Y_AIMCONE: C.aimCone = (C.aimCone + 1) & 3; break; case Y_POKE: C.pokeHand = (C.pokeHand + 1) % 3; break; case Y_GUNTYPE: cacheGunNames(); g_gunType = (g_gunType + 1) % (g_gunCount > 0 ? g_gunCount : 10); break;
-    case Y_MASTERVOL: C.masterVol = (C.masterVol + 1) % 11; break; case Y_MUSICVOL: C.musicVol = (C.musicVol + 1) % 11; break; case Y_VOICEVOL: C.voiceVol = (C.voiceVol + 1) % 11; break; }
+    case Y_MASTERVOL: C.masterVol = (C.masterVol + 1) % 11; break; case Y_MUSICVOL: C.musicVol = (C.musicVol + 1) % 11; break; case Y_VOICEVOL: C.voiceVol = (C.voiceVol + 1) % 11; break;
+    case Y_DRONESPD: C.droneSpeed = (C.droneSpeed + 1) % 3; break; case Y_VEHSPD: C.vehSpeed = (C.vehSpeed + 1) % 3; break; }
   applyAll();
 }
 // layout
@@ -671,7 +679,7 @@ static void followWrist() {
   V3 E = (head && alive(head)) ? posOf(head) : (H + V3{0, 0.5f, 0});
   // position: above left hand, offset toward head slightly
   V3 up = qrot(rotOf(lh), V3{0, 1, 0});
-  V3 target = H + up * 0.08f;
+  V3 target = H + up * 0.14f; // raised higher above wrist so bottom isn't blocked by arm
   float k = g_wristPlacedOnce ? 0.30f : 1.f;
   g_pc = g_pc + (target - g_pc) * k;
   // orientation: face toward head, but tilt panel to be readable (like looking at a watch)
@@ -807,44 +815,33 @@ static void gameplayMods() {
 }
 
 // ESP markers
-static Quad g_esp[16]; static uint32_t g_espPins[16] = {}; static double g_remoteAt = 0;
+static Quad g_esp[16];
 static int g_espCount = 0;
-static Obj g_espHeads[16] = {};
+static V3 g_espPos[16] = {};
 
-static void espRefresh() {
-  double t = nowSec(); if (t - g_remoteAt <= 0.3) return; g_remoteAt = t;
-  // free old pins
-  for (int i = 0; i < 16; i++) { if (g_espPins[i]) { gchandle_free(g_espPins[i]); g_espPins[i] = 0; } g_espHeads[i] = nullptr; }
+// ESP: re-read head positions every frame from findAll — no caching stale pointers
+static void espGather() {
   g_espCount = 0;
   if (o_rp_head < 0 || !K_Remote) return;
   Obj arr = findAll(K_Remote); if (!arr) return;
   int n = alen(arr); if (n > 16) n = 16;
   for (int i = 0; i < n; i++) {
     Obj r = ((Obj*)aptr(arr))[i]; if (!r) continue;
-    // pin the remote player so GC can't move/collect it
-    uint32_t pin = pinH(r); if (!pin) continue;
-    // get head transform — use trOf as a safer check first
-    Obj tr = trOf(r); if (!tr) { gchandle_free(pin); continue; }
+    Obj tr = trOf(r); if (!tr || !alive(tr)) continue;
     Obj head = *at<Obj>(r, o_rp_head);
-    if (!head) { gchandle_free(pin); continue; }
-    uint32_t hpin = pinH(head);
-    gchandle_free(pin); // done with remote, keep head pinned
-    if (!hpin) continue;
-    g_espPins[g_espCount] = hpin;
-    g_espHeads[g_espCount] = head;
-    g_espCount++;
+    if (!head || !alive(head)) continue;
+    g_espPos[g_espCount++] = posOf(head);
   }
 }
 
 static void espUpdate(Obj camT) {
-  if (C.esp || C.aim) espRefresh();
+  if (C.esp || C.aim) espGather();
   if (!C.esp) { for (auto& q : g_esp) if (q.go) goActive(q.go, false); return; }
   V3 cp = posOf(camT); Q4 cr = rotOf(camT);
   for (int i = 0; i < 16; i++) {
-    Obj head = (i < g_espCount) ? g_espHeads[i] : nullptr;
-    if (!head) { if (g_esp[i].go) goActive(g_esp[i].go, false); continue; }
+    if (i >= g_espCount) { if (g_esp[i].go) goActive(g_esp[i].go, false); continue; }
     if (!g_esp[i].go) { g_esp[i] = makeQuad(64, 64, 5); if (g_esp[i].go) { Surf s; s.init(64, 64); frame(s, 6, 6, 52, 52, 4, RGBA(255, 60, 60, 255)); disc(s, 32, 32, 0, 5, RGBA(255, 60, 60, 255)); uploadQuad(g_esp[i], s.px.data()); } }
-    if (!g_esp[i].go) continue; V3 hp = posOf(head); float d = len(hp - cp); float sc = fminf(3.f, fmaxf(0.55f, d * 0.10f));
+    if (!g_esp[i].go) continue; V3 hp = g_espPos[i]; float d = len(hp - cp); float sc = fminf(3.f, fmaxf(0.55f, d * 0.10f));
     setPos(g_esp[i].tr, hp); setRot(g_esp[i].tr, cr); setScale(g_esp[i].tr, V3{sc, sc, 1}); goActive(g_esp[i].go, true);
   }
 }
@@ -856,7 +853,7 @@ static void aimPre(void* gun) {
   for (int h = 0; h < 2; h++) if (hands[h]) { float d = len(posOf(hands[h]) - gp); if (d < best && btnVal(h, 0) > 0.5f) { best = d; hand = h; } }
   if (hand < 0 || g_espCount == 0) return;
   Q4 gr = rotOf(gt); V3 gf = qrot(gr, V3{0, 0, 1}); float cone = cosf(AIM_CONE[C.aimCone] * 3.14159f / 180.f); float bestDot = cone; V3 bestDir{0, 0, 0}; bool found = false;
-  for (int i = 0; i < g_espCount; i++) { Obj head = g_espHeads[i]; if (!head) continue; V3 tp = posOf(head) - V3{0, 0.22f, 0}; V3 dir = norm(tp - gp); float d = dot(gf, dir); if (d > bestDot) { bestDot = d; bestDir = dir; found = true; } }
+  for (int i = 0; i < g_espCount; i++) { V3 tp = g_espPos[i] - V3{0, 0.22f, 0}; V3 dir = norm(tp - gp); float d = dot(gf, dir); if (d > bestDot) { bestDot = d; bestDir = dir; found = true; } }
   if (!found) return; Q4 q = qscale(qfromto(gf, bestDir), AIM_STRENGTH[C.aimStrength]); setRot(gt, qmul(q, gr));
 }
 
@@ -901,14 +898,62 @@ static void tick() {
     }
   }
   if (*MODS[M_GOD].on) { Obj w = staticObj(K_WarNet, "<Instance>k__BackingField"); if (w) { *at<float>(w, o_wn_health) = *at<float>(w, o_wn_max); } }
-  if (*MODS[M_AMMO].on || *MODS[M_RAPID].on) { Obj arr = findAll(K_Gun); for (int i = 0; arr && i < alen(arr); i++) { Obj g = ((Obj*)aptr(arr))[i]; if (!g) continue; if (*MODS[M_AMMO].on) { *at<int>(g, o_gun_rounds) = 30; *at<int>(g, o_gun_chamber) = 1; } if (*MODS[M_RAPID].on && o_gun_firerate >= 0) *at<float>(g, o_gun_firerate) = 0.05f; } }
+  if (*MODS[M_AMMO].on || *MODS[M_RAPID].on) { Obj arr = findAll(K_Gun); for (int i = 0; arr && i < alen(arr); i++) { Obj g = ((Obj*)aptr(arr))[i]; if (!g) continue; if (*MODS[M_AMMO].on) { *at<int>(g, o_gun_rounds) = 30; *at<int>(g, o_gun_chamber) = 1; *at<bool>(g, 0x1DC) = false; } if (*MODS[M_RAPID].on && o_gun_firerate >= 0) *at<float>(g, o_gun_firerate) = 0.05f; } }
   if (*MODS[M_ROCKETS].on) { Field f = class_get_field_from_name(K_Gun, "RocketsLeft"); if (f) { int v = 99; field_static_set_value(f, &v); } }
-  if (*MODS[M_CAM].on && o_drone_refill >= 0) { Obj arr = findAll(K_Drones); for (int i = 0; arr && i < alen(arr); i++) { Obj d = ((Obj*)aptr(arr))[i]; if (d) *at<float>(d, o_drone_refill) = 999.f; } }
+  // drone mods: no cooldown, no distance limit, speed boost, invincible, clean camera
+  { Obj arr = findAll(K_Drones); for (int i = 0; arr && i < alen(arr); i++) { Obj d = ((Obj*)aptr(arr))[i]; if (!d) continue;
+    if (*MODS[M_CAM].on && o_drone_refill >= 0) *at<float>(d, o_drone_refill) = 999.f;
+    *at<float>(d, 0x50) = 99999.f; // reach: remove distance limit always
+    if (C.droneSpeed > 0) { float m = VEH_SPEED_MULT[C.droneSpeed]; *at<float>(d, 0x38) = 8.f * m; } // speed
+  } }
+  // drone invincible: skip End (destroy) and set crashSpeed absurdly high so it never triggers
+  static Patch P_droneEnd;
+  if (C.droneGod != P_droneEnd.on) patchSet(P_droneEnd, method(K_Drones, "End", 0), C.droneGod, {A64_RET});
+  if (C.droneGod) { Obj arr = findAll(K_Drones); for (int i = 0; arr && i < alen(arr); i++) { Obj d = ((Obj*)aptr(arr))[i]; if (d) *at<float>(d, 0x4C) = 99999.f; } }
+  // clean drone camera: disable DroneFeed text overlays and noise
+  static bool droneCleanApplied = false;
+  if (C.droneClean && !droneCleanApplied && K_DroneFeed) {
+    Obj arr = findAll(K_DroneFeed); if (arr && alen(arr) > 0) {
+      Obj df = ((Obj*)aptr(arr))[0]; if (df) {
+        Meth setActive = methodSig(klass("UnityEngine", "GameObject"), "SetActive", {"System.Boolean"});
+        Meth getGO = methodSig(klass("UnityEngine", "Component"), "get_gameObject", {});
+        if (setActive && getGO) {
+          int textOffs[] = {0xA0, 0xA8, 0xB0, 0xB8, 0xC0}; // compass, power, clock, signal, help
+          for (int off : textOffs) { Obj tmp = *at<Obj>(df, off); if (tmp) { Obj go = call(getGO, tmp, nullptr); if (go) { bool f = false; void* a[1] = {&f}; call(setActive, go, a); } } }
+        }
+        // also kill the noise/grain on screen material
+        Obj mat = *at<Obj>(df, 0x20); // screenMaterial
+        if (mat) {
+          Meth setFloat = methodSig(klass("UnityEngine", "Material"), "SetFloat", {"System.Int32", "System.Single"});
+          if (setFloat) {
+            Field nf = class_get_field_from_name(K_DroneFeed, "Noise");
+            if (nf) { int noiseId = 0; field_static_get_value(nf, &noiseId); float zero = 0.f; void* a[2] = {&noiseId, &zero}; call(setFloat, mat, a); }
+          }
+        }
+        droneCleanApplied = true;
+      }
+    }
+  }
+  if (!C.droneClean) droneCleanApplied = false;
+  // vehicle speed: Jeep.topSpeed (0x148), Chopper.cruise (0x15C)
+  if (C.vehSpeed > 0) {
+    static Klass K_Jeep = nullptr, K_Chopper = nullptr;
+    if (!K_Jeep) { K_Jeep = klass("", "Jeep"); K_Chopper = klass("", "Chopper"); }
+    float m = VEH_SPEED_MULT[C.vehSpeed];
+    if (K_Jeep) { Obj arr = findAll(K_Jeep); for (int i = 0; arr && i < alen(arr); i++) { Obj j = ((Obj*)aptr(arr))[i]; if (j) { *at<float>(j, 0x148) = 12.f * m; *at<float>(j, 0x14C) = 6.f * m; } } }
+    if (K_Chopper) { Obj arr = findAll(K_Chopper); for (int i = 0; arr && i < alen(arr); i++) { Obj c = ((Obj*)aptr(arr))[i]; if (c) { *at<float>(c, 0x15C) = 10.f * m; *at<float>(c, 0x164) = 5.f * m; } } }
+  }
   // lobby kill: patch CanDamage to always return true
   static Patch P_canDamage;
   if (C.lobbyKill != P_canDamage.on) patchSet(P_canDamage, method(K_WarNet, "CanDamage", 1), C.lobbyKill, {A64_MOV_W0_1, A64_RET});
-  // no despawn: set Armory.droppedLifetime to huge value
+  // no despawn: set lifetime huge + patch Discard to RET so guns never get removed
+  static Patch P_discard;
+  if (C.noDespawn != P_discard.on) patchSet(P_discard, method(K_Armory, "Discard", 1), C.noDespawn, {A64_RET});
   if (C.noDespawn) { Obj ar = staticObj(K_Armory, "<Instance>k__BackingField"); if (ar) { int off = fieldOff(K_Armory, "droppedLifetime"); if (off >= 0) *at<float>(ar, off) = 999999.f; } }
+  // voice injection: force Transmitting so TryTake gets called even when not speaking
+  if (g_voiceInject && o_vc_transmitting >= 0 && K_VoiceCapture) {
+    Obj arr = findAll(K_VoiceCapture); if (arr && alen(arr) > 0) { Obj vc = ((Obj*)aptr(arr))[0]; if (vc) { *at<bool>(vc, o_vc_transmitting) = true; *at<bool>(vc, 0x40) = false; } }
+  }
   // volume controls: AudioListener.volume (master), MatchFlow music, voice (mic sensitivity)
   { float mv = C.masterVol * 0.1f; void* a[1] = {&mv}; Meth alv = methodSig(klass("UnityEngine", "AudioListener"), "set_volume", {"System.Single"}); if (alv) call(alv, nullptr, a); }
   applyPlayerNumbers(); applyNoclip();
@@ -931,9 +976,11 @@ static void tick() {
 // ------------------------------------------------------------------ hooks (method pointer swap on Unity message methods)
 typedef void (*MsgFn)(void*, void*);
 static MsgFn o_wn_update = nullptr, o_rig_late = nullptr, o_gun_update = nullptr;
+static MsgFn o_pl_update = nullptr;
 static void h_wn_update(void* self, void* mi) { o_wn_update(self, mi); tick(); }
 static void h_rig_late(void* self, void* mi) { o_rig_late(self, mi); tick(); }
 static void h_gun_update(void* self, void* mi) { aimPre(self); o_gun_update(self, mi); }
+static void h_pl_update(void* self, void* mi) { o_pl_update(self, mi); applyPlayerNumbers(); }
 static bool hookMethod(Klass k, const char* name, void* hook, MsgFn& orig) {
   Meth m = method(k, name, 0); if (!m) return false; void** slot = (void**)m; MsgFn o = (MsgFn)*slot; if (!o) return false; orig = o; *slot = hook; return true;
 }
@@ -989,7 +1036,9 @@ static void worker() {
   g_surf.init(SW, SH); g_base.init(SW, SH);
   g_ready = true;
   bool hk = hookMethod(K_WarNet, "Update", (void*)h_wn_update, o_wn_update); hk |= hookMethod(K_Rig, "LateUpdate", (void*)h_rig_late, o_rig_late);
-  bool ga = hookMethod(K_Gun, "Update", (void*)h_gun_update, o_gun_update); vlog("hooks: tick=%d aim=%d", hk, ga); g_stage[3] = hk ? 1 : 2;
+  bool ga = hookMethod(K_Gun, "Update", (void*)h_gun_update, o_gun_update);
+  bool pl = hookMethod(K_Player, "Update", (void*)h_pl_update, o_pl_update);
+  vlog("hooks: tick=%d aim=%d player=%d", hk, ga, pl); g_stage[3] = hk ? 1 : 2;
   hookVoiceCapture();
   // FairPlay: the game checks the APK signature and scans /proc/self/maps.
   // A re-signed APK and our proxy lib trip it. Patch the checks and clear the flag.
