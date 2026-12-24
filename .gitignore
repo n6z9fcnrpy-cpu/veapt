@@ -5,3 +5,4 @@ loader/local.properties
 *.key
 *.crt
 *.apk.orig
+loader/app/veapt.keystore
