@@ -187,6 +187,7 @@ static bool xHeldInputSystem() {  // new Input System: left controller primaryBu
 static bool xHeld() {
   bool a = xHeldXR(), b = xHeldLegacy(), c = xHeldInputSystem(); bool seen[3] = {a, b, c}; const char* nm[3] = {"xr-devices", "legacy-input", "input-system"};
   for (int i = 0; i < 3; i++) if (seen[i] && !g_xSeen[i]) { g_xSeen[i] = true; vlog("X button seen via %s", nm[i]); }
+  static int xDbg = 0; if (++xDbg == 300) { vlog("X debug: xr=%d legacy=%d inputsys=%d (xOk=%d inpKey=%d xrcLeft=%d)", a, b, c, g_xOk, m_inpKey != nullptr, m_xrcLeft != nullptr); xDbg = 0; }
   return a || b || c;
 }
 static float callF(Obj o, Meth m) { return unboxed<float>(call(m, o, nullptr)); }
@@ -758,13 +759,37 @@ static void tick() {
   readInput();
   // keep FairPlay.Failed false (static) and RoomManager.Outdated false (instance) every frame
   static Field fp_failed_f = nullptr; static int rm_outdated_off = -1; static bool ac_init = false;
+  static Meth rm_getVer = nullptr, rm_getLogged = nullptr;
   if (!ac_init) {
     ac_init = true;
     if (K_FairPlay) fp_failed_f = class_get_field_from_name(K_FairPlay, "<Failed>k__BackingField");
     rm_outdated_off = fieldOff(K_RoomMgr, "<Outdated>k__BackingField");
+    if (K_RoomMgr) {
+      rm_getVer = method(K_RoomMgr, "get_Version", 0);
+      rm_getLogged = method(K_RoomMgr, "get_LoggedIn", 0);
+    }
   }
   if (fp_failed_f) { bool f = false; field_static_set_value(fp_failed_f, &f); }
   if (rm_outdated_off >= 0) { Obj rm = staticObj(K_RoomMgr, "<Instance>k__BackingField"); if (rm) *at<bool>(rm, rm_outdated_off) = false; }
+  // server diagnostics: log EOS state periodically
+  static int srvDbg = 0; static bool srvFirst = true;
+  if (++srvDbg >= 600) {
+    srvDbg = 0; Obj rm = staticObj(K_RoomMgr, "<Instance>k__BackingField");
+    if (rm) {
+      bool logged = rm_getLogged ? unboxed<bool>(call(rm_getLogged, rm, nullptr)) : false;
+      Obj ver = rm_getVer ? call(rm_getVer, nullptr, nullptr) : nullptr;
+      int lobbyOff = fieldOff(K_RoomMgr, "lobbyId");
+      Obj lobbyId = lobbyOff >= 0 ? *at<Obj>(rm, lobbyOff) : nullptr;
+      if (srvFirst || !logged) {
+        srvFirst = false;
+        // read C# string: length at offset 0x10, chars at offset 0x14 (UTF16)
+        char vb[64] = "null", lb[64] = "none";
+        if (ver) { int len = *at<int>(ver, 0x10); if (len > 0 && len < 60) { uint16_t* ch = at<uint16_t>(ver, 0x14); for (int i = 0; i < len; i++) vb[i] = (char)ch[i]; vb[len] = 0; } }
+        if (lobbyId) { int len = *at<int>(lobbyId, 0x10); if (len > 0 && len < 60) { uint16_t* ch = at<uint16_t>(lobbyId, 0x14); for (int i = 0; i < len; i++) lb[i] = (char)ch[i]; lb[len] = 0; } }
+        vlog("SERVER: logged=%d ver=%s lobby=%s", logged, vb, lb);
+      }
+    }
+  }
   if (*MODS[M_GOD].on) { Obj w = staticObj(K_WarNet, "<Instance>k__BackingField"); if (w) { *at<float>(w, o_wn_health) = *at<float>(w, o_wn_max); } }
   if (*MODS[M_AMMO].on || *MODS[M_RAPID].on) { Obj arr = findAll(K_Gun); for (int i = 0; arr && i < alen(arr); i++) { Obj g = ((Obj*)aptr(arr))[i]; if (!g) continue; if (*MODS[M_AMMO].on) { *at<int>(g, o_gun_rounds) = 30; *at<int>(g, o_gun_chamber) = 1; } if (*MODS[M_RAPID].on && o_gun_firerate >= 0) *at<float>(g, o_gun_firerate) = 0.05f; } }
   if (*MODS[M_ROCKETS].on) { Field f = class_get_field_from_name(K_Gun, "RocketsLeft"); if (f) { int v = 99; field_static_set_value(f, &v); } }
@@ -775,8 +800,8 @@ static void tick() {
   // open/close: X held + top (index) trigger. Falls back to both grips + both triggers if X cannot be read.
   bool combo = (xHeld() && (idxL > .8f || idxR > .8f)) || (gripL > .85f && gripR > .85f && idxL > .85f && idxR > .85f);
   static bool comboWas = false; if (combo && !comboWas && nowSec() > g_comboT) { if (g_open) closeMenu(); else openMenu(); g_comboT = nowSec() + 0.6; } comboWas = combo;
-  // boot screen shows once, a moment after the player is in the world
-  if (!g_bootShown && g_panel.go && posOf(ct).y > 0.4f && t > 6.f) { g_bootShown = true; g_bootStart = nowSec(); g_stage[4] = 1; openMenu(); }
+  // mark boot done silently — menu only opens on X+trigger combo
+  if (!g_bootShown && g_panel.go && posOf(ct).y > 0.4f && t > 6.f) { g_bootShown = true; g_bootDone = true; g_stage[4] = 1; vlog("ready — press X + trigger to open menu"); }
   if (g_open) {
     if (C.menuMode == 0) followWrist();
     updatePoke(ct);
