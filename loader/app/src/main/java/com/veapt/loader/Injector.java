@@ -81,8 +81,8 @@ final class Injector {
     ApkSigner.SignerConfig sc = new ApkSigner.SignerConfig.Builder("veapt", key, Collections.singletonList(cert)).build();
     new ApkSigner.Builder(Collections.singletonList(sc)).setInputApk(patched).setOutputApk(signed).setV1SigningEnabled(false).setV2SigningEnabled(true).setV3SigningEnabled(true).setMinSdkVersion(24).build().sign();
     log.say("[6/7] replacing the game (save data is restored afterwards)");
-    run("cp " + signed.getPath() + " " + TMP + "/veapt.apk && chmod 644 " + TMP + "/veapt.apk"); run("am force-stop " + PKG + " || true"); run("pm uninstall " + PKG);
-    String out = run("pm install -r -d " + TMP + "/veapt.apk"); log.say(out.trim());
+    run("cp " + signed.getPath() + " " + TMP + "/veapt.apk && chmod 644 " + TMP + "/veapt.apk"); run("am force-stop " + PKG + " || true"); run("pm uninstall " + PKG + " || true");
+    String out; try { out = run("pm install -r -d " + TMP + "/veapt.apk"); } catch (IOException e) { log.say("install-over failed, force removing and retrying..."); run("rm -rf /data/data/" + PKG + " /data/app/*" + PKG + "* || true"); run("pm uninstall " + PKG + " || true"); out = run("pm install " + TMP + "/veapt.apk"); } log.say(out.trim());
     log.say("[7/7] restoring save data");
     String nuid = run("stat -c %u /data/data/" + PKG).trim();
     run("[ -f " + DIR + "/backup/data.tar ] && tar -C /data/data -xf " + DIR + "/backup/data.tar || cp -a " + DIR + "/backup/data_dir/. /data/data/" + PKG + "/");
