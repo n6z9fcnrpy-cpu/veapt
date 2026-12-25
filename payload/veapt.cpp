@@ -64,6 +64,7 @@ struct Cfg {
   int rigScale = 0;     // 0..3 (1x, 2x, 3x, 0.5x)
   int voicePitch = 0;   // 0..2 (normal, high/chipmunk, low/demon)
   int spawnType = 0;    // 0..N (gun types + heli + jeep)
+  int menuTheme = 0;    // 0..4
 } C;
 static const float PULL_SPEED[3] = {3.5f, 6.5f, 11.f};
 static const float SPEED_MULT[3] = {1.5f, 2.0f, 3.0f};
@@ -103,7 +104,7 @@ enum { M_GOD, M_AMMO, M_SPEED, M_JUMP, M_ARMS, M_NOCLIP, M_PLAT, M_PULL, M_CAM, 
 static void saveCfg() {
   char p[300]; snprintf(p, sizeof p, "%s/veapt_settings.txt", g_filesdir); FILE* f = fopen(p, "w"); if (!f) return;
   for (int i = 0; i < M_COUNT; i++) fprintf(f, "m%d=%d\n", i, *MODS[i].on ? 1 : 0);
-  fprintf(f, "pullBtn=%d\npullSpeed=%d\nspeedMult=%d\naimStrength=%d\naimCone=%d\npokeHand=%d\nmenuMode=%d\nmasterVol=%d\nmusicVol=%d\nvoiceVol=%d\ndroneSpeed=%d\nvehSpeed=%d\nrigScale=%d\nvoicePitch=%d\nspawnType=%d\n", C.pullBtn, C.pullSpeed, C.speedMult, C.aimStrength, C.aimCone, C.pokeHand, C.menuMode, C.masterVol, C.musicVol, C.voiceVol, C.droneSpeed, C.vehSpeed, C.rigScale, C.voicePitch, C.spawnType);
+  fprintf(f, "pullBtn=%d\npullSpeed=%d\nspeedMult=%d\naimStrength=%d\naimCone=%d\npokeHand=%d\nmenuMode=%d\nmasterVol=%d\nmusicVol=%d\nvoiceVol=%d\ndroneSpeed=%d\nvehSpeed=%d\nrigScale=%d\nvoicePitch=%d\nspawnType=%d\nmenuTheme=%d\n", C.pullBtn, C.pullSpeed, C.speedMult, C.aimStrength, C.aimCone, C.pokeHand, C.menuMode, C.masterVol, C.musicVol, C.voiceVol, C.droneSpeed, C.vehSpeed, C.rigScale, C.voicePitch, C.spawnType, C.menuTheme);
   fclose(f);
 }
 static void loadCfg() {
@@ -118,6 +119,7 @@ static void loadCfg() {
     else if (!strcmp(k, "droneSpeed")) C.droneSpeed = v % 3; else if (!strcmp(k, "vehSpeed")) C.vehSpeed = v % 3;
     else if (!strcmp(k, "rigScale")) C.rigScale = v % 4; else if (!strcmp(k, "voicePitch")) C.voicePitch = v % 3;
     else if (!strcmp(k, "spawnType")) C.spawnType = v;
+    else if (!strcmp(k, "menuTheme")) { C.menuTheme = v % 5; }
   }
   fclose(f);
 }
@@ -509,13 +511,22 @@ static float g_pw = PANEL_W, g_ph = PANEL_H;
 static Surf g_surf; static Quad g_panel, g_fingerQ[2], g_fingerQHot[2], g_hitQ;
 static bool g_open = false, g_dirty = true, g_bootDone = false; static double g_openAt = 0, g_bootStart = 0;
 static V3 g_pc; static float g_pyaw = 0; static V3 g_pn, g_pr, g_pu;   // panel centre, yaw, normal(to viewer), right, up
-static int g_tab = 0, g_hover = -1; static std::string g_desc = "Poke with the circled fingertip.";
-static const uint32_t COL_BG = RGBA(10, 12, 20, 238), COL_ACC = RGBA(0, 229, 255), COL_ON = RGBA(46, 230, 120), COL_OFF = RGBA(90, 98, 120),
-                      COL_TXT = RGBA(225, 232, 245), COL_DIM = RGBA(130, 140, 165), COL_BAD = RGBA(255, 80, 80), COL_ROW = RGBA(24, 28, 44, 255), COL_HOT = RGBA(0, 90, 120, 255);
+static int g_tab = 0, g_hover = -1, g_page = 0; static std::string g_desc = "Poke with the circled fingertip.";
+static const int ITEMS_PER_PAGE = 7;
+struct Theme { uint32_t bg, bar, accent, row, rowHi, dim, txt, onCol, border; const char* name; };
+static const Theme THEMES[] = {
+  {RGBA(12,6,18), RGBA(60,20,80), RGBA(160,80,220), RGBA(30,14,40), RGBA(60,30,80), RGBA(140,120,170), RGBA(230,225,245), RGBA(180,60,255), RGBA(120,50,180), "Purple"},
+  {RGBA(14,8,8), RGBA(80,20,20), RGBA(220,60,60), RGBA(40,14,14), RGBA(80,30,30), RGBA(170,120,120), RGBA(245,225,225), RGBA(255,60,60), RGBA(180,50,50), "Red"},
+  {RGBA(6,8,18), RGBA(20,30,80), RGBA(60,100,220), RGBA(14,18,40), RGBA(30,40,80), RGBA(120,130,170), RGBA(225,230,245), RGBA(60,120,255), RGBA(50,70,180), "Blue"},
+  {RGBA(6,14,8), RGBA(20,60,20), RGBA(60,200,80), RGBA(14,30,14), RGBA(30,60,30), RGBA(120,160,120), RGBA(225,245,225), RGBA(60,230,80), RGBA(50,150,50), "Green"},
+  {RGBA(18,12,6), RGBA(80,50,10), RGBA(240,160,40), RGBA(40,28,10), RGBA(80,55,20), RGBA(170,140,100), RGBA(245,235,220), RGBA(255,180,40), RGBA(180,120,30), "Orange"},
+};
+static const uint32_t COL_BAD = RGBA(255, 80, 80);
+#define TH THEMES[C.menuTheme]
 
 enum Kind { K_TOGGLE, K_BUTTON, K_CYCLE };
 enum Act { A_STOP, A_HEAL, A_HELI, A_CAR, A_HELI_HOME, A_CAR_HOME, A_MAG, A_RECENTER, A_PANIC, A_CLOSE, A_SPAWNGUN, A_CLONE, A_SPAWN10, A_SPAWN100, A_RIGGUN };
-enum Cyc { Y_MENUMODE, Y_SPAGE, Y_PULLBTN, Y_PULLSPD, Y_SPEEDM, Y_AIMSTR, Y_AIMCONE, Y_POKE, Y_GUNTYPE, Y_MASTERVOL, Y_MUSICVOL, Y_VOICEVOL, Y_DRONESPD, Y_VEHSPD, Y_RIGSCALE, Y_VOICEPITCH, Y_SPAWNTYPE };
+enum Cyc { Y_MENUMODE, Y_SPAGE, Y_PULLBTN, Y_PULLSPD, Y_SPEEDM, Y_AIMSTR, Y_AIMCONE, Y_POKE, Y_GUNTYPE, Y_MASTERVOL, Y_MUSICVOL, Y_VOICEVOL, Y_DRONESPD, Y_VEHSPD, Y_RIGSCALE, Y_VOICEPITCH, Y_SPAWNTYPE, Y_MENUTHEME };
 static int g_gunType = 0; static int g_gunCount = 0;
 static char g_gunNames[20][32] = {}; // cached gun names from Armory
 static void cacheGunNames() {
@@ -543,7 +554,7 @@ static std::vector<Tab> g_tabs = {
     {"FUN", {{"Giant mode", "Scale yourself", K_TOGGLE, M_GIANT}, {"Rig scale", "How big", K_CYCLE, Y_RIGSCALE}, {"Gravity gun", "Pull objects", K_TOGGLE, M_GRAVGUN}, {"Spawn clone", "Copy of your rig", K_BUTTON, A_CLONE}, {"Voice pitch", "Change voice", K_CYCLE, Y_VOICEPITCH}}},
     {"SOUNDS", {}},
     {"ON", {}},
-    {"SETTINGS", {{"Menu mode", "Wrist/floating", K_CYCLE, Y_MENUMODE}, {"Poke hand", "L/R/Both", K_CYCLE, Y_POKE}, {"Finger dot", "Pointer dot", K_TOGGLE, M_FINGER}, {"Master vol", "Volume", K_CYCLE, Y_MASTERVOL}, {"Music vol", "Music", K_CYCLE, Y_MUSICVOL}, {"Voice vol", "Voices", K_CYCLE, Y_VOICEVOL}, {"Re-center", "Move menu here", K_BUTTON, A_RECENTER}, {"All off", "Kill all mods", K_BUTTON, A_PANIC}, {"Close", "Close menu", K_BUTTON, A_CLOSE}}},
+    {"SETTINGS", {{"Menu mode", "Wrist/floating", K_CYCLE, Y_MENUMODE}, {"Menu theme", "Color scheme", K_CYCLE, Y_MENUTHEME}, {"Poke hand", "L/R/Both", K_CYCLE, Y_POKE}, {"Finger dot", "Pointer dot", K_TOGGLE, M_FINGER}, {"Master vol", "Volume", K_CYCLE, Y_MASTERVOL}, {"Music vol", "Music", K_CYCLE, Y_MUSICVOL}, {"Voice vol", "Voices", K_CYCLE, Y_VOICEVOL}, {"Re-center", "Move menu here", K_BUTTON, A_RECENTER}, {"All off", "Kill all mods", K_BUTTON, A_PANIC}, {"Close", "Close menu", K_BUTTON, A_CLOSE}}},
 };
 
 static int g_spage = 0; static std::vector<std::string> g_sname;
@@ -578,6 +589,7 @@ static const char* cycText(int id, char* b, size_t n) {
       else if (C.spawnType == total - 2) snprintf(b, n, "Helicopter");
       else snprintf(b, n, "Jeep");
       return b; }
+    case Y_MENUTHEME: return THEMES[C.menuTheme].name;
   } return "";
 }
 static void cycle(int id) {
@@ -586,15 +598,17 @@ static void cycle(int id) {
     case Y_MASTERVOL: C.masterVol = (C.masterVol + 1) % 11; break; case Y_MUSICVOL: C.musicVol = (C.musicVol + 1) % 11; break; case Y_VOICEVOL: C.voiceVol = (C.voiceVol + 1) % 11; break;
     case Y_DRONESPD: C.droneSpeed = (C.droneSpeed + 1) % 3; break; case Y_VEHSPD: C.vehSpeed = (C.vehSpeed + 1) % 3; break;
     case Y_RIGSCALE: C.rigScale = (C.rigScale + 1) % 4; break; case Y_VOICEPITCH: C.voicePitch = (C.voicePitch + 1) % 3; break;
-    case Y_SPAWNTYPE: { cacheGunNames(); int total = (g_gunCount > 0 ? g_gunCount : 10) + 2; C.spawnType = (C.spawnType + 1) % total; } break; }
+    case Y_SPAWNTYPE: { cacheGunNames(); int total = (g_gunCount > 0 ? g_gunCount : 10) + 2; C.spawnType = (C.spawnType + 1) % total; } break;
+    case Y_MENUTHEME: C.menuTheme = (C.menuTheme + 1) % 5; break; }
   applyAll();
 }
-// layout
-static const int TAB_X = 16, TAB_W = 164, TAB_Y = 80, TAB_H = 36, TAB_G = 4, ROW_X = 200, ROW_W = 584, ROW_Y = 80, ROW_H = 46, ROW_G = 4;
+// layout — simplified: no sidebar, < > to switch tabs, 7 items per page
+static const int ROW_X = 24, ROW_W = 752, ROW_H = 52, ROW_G = 4, ROW_Y0 = 120;
 static std::vector<int> currentOn() { std::vector<int> v; for (int i = 0; i < M_COUNT; i++) if (*MODS[i].on) v.push_back(i); return v; }
 
 // ---- cool-UI helpers ----
-static const uint32_t C_BG0 = RGBA(8, 6, 18), C_BG1 = RGBA(22, 12, 42), C_PUR = RGBA(123, 76, 196), C_PURD = RGBA(46, 26, 84), C_GRN = RGBA(141, 255, 58), C_CARD = RGBA(26, 20, 46), C_CARDH = RGBA(58, 36, 104), C_DIM = RGBA(150, 140, 185);
+// old color constants kept for compatibility with any remaining refs
+static const uint32_t C_PUR = RGBA(123, 76, 196), C_GRN = RGBA(141, 255, 58);
 static uint32_t lerpc(uint32_t a, uint32_t b, float t) { t = fminf(1.f, fmaxf(0.f, t)); auto ch = [&](int sh) { return (int)(((a >> sh) & 255) * (1 - t) + ((b >> sh) & 255) * t); }; return RGBA(ch(0), ch(8), ch(16), ch(24)); }
 static float sdfRR(float px, float py, float x, float y, float w, float h, float r) { float dx = fabsf(px - (x + w * .5f)) - (w * .5f - r), dy = fabsf(py - (y + h * .5f)) - (h * .5f - r); float ox = fmaxf(dx, 0.f), oy = fmaxf(dy, 0.f); return sqrtf(ox * ox + oy * oy) + fminf(fmaxf(dx, dy), 0.f) - r; }
 static void rrect(Surf& s, int x, int y, int w, int h, float r, uint32_t c) {
@@ -621,7 +635,7 @@ static void icon(Surf& s, int id, float cx, float cy, uint32_t c) {
     case 1: lineD(s, cx - 9, cy + 8, cx, cy - 2, 3, c); lineD(s, cx, cy - 2, cx + 9, cy + 8, 3, c); lineD(s, cx - 9, cy - 2, cx, cy - 12, 3, c); lineD(s, cx, cy - 12, cx + 9, cy - 2, 3, c); break;                                       // move: chevrons
     case 2: disc(s, cx, cy - 2, 7, 11, c); rect(s, (int)cx - 11, (int)cy - 2, 8, 12, c); rect(s, (int)cx + 3, (int)cy - 2, 8, 12, c); break;                                                                                                // pull: magnet
     case 3: rect(s, (int)cx - 3, (int)cy - 11, 6, 22, c); rect(s, (int)cx - 11, (int)cy - 3, 22, 6, c); break;                                                                                                                              // spawn: plus
-    case 4: disc(s, cx, cy, 0, 12, c); disc(s, cx, cy, 0, 7, C_BG0); disc(s, cx, cy, 0, 4, c); break;                                                                                                                                        // visual: eye
+    case 4: disc(s, cx, cy, 0, 12, c); disc(s, cx, cy, 0, 7, RGBA(8,6,18)); disc(s, cx, cy, 0, 4, c); break;                                                                                                                                        // visual: eye
     case 5: disc(s, cx, cy, 8, 12, c); disc(s, cx, cy, 2, 5, c); break;                                                                                                                                                                         // aim: target
     case 6: rect(s, (int)cx - 11, (int)cy - 4, 6, 8, c); lineD(s, cx - 6, cy - 4, cx + 1, cy - 11, 3, c); lineD(s, cx - 6, cy + 4, cx + 1, cy + 11, 3, c); lineD(s, cx + 1, cy - 11, cx + 1, cy + 11, 3, c); disc(s, cx + 3, cy, 8, 11, c); break; // sounds: speaker
     case 7: for (int k = 0; k < 3; k++) { disc(s, cx - 9, cy - 8 + k * 8, 0, 2, c); rect(s, (int)cx - 4, (int)cy - 9 + k * 8, 15, 3, c); } break;                                                                                         // current: list
@@ -632,60 +646,67 @@ static void switchW(Surf& s, int x, int y, bool on) { rrect(s, x, y, 76, 36, 18,
 static void cornersOff(Surf& s, float r) { for (int j = 0; j < (int)r + 2; j++) for (int i = 0; i < (int)r + 2; i++) { int xs[4] = {i, s.w - 1 - i, i, s.w - 1 - i}, ys[4] = {j, j, s.h - 1 - j, s.h - 1 - j}; float cxs[4] = {r, s.w - r, r, s.w - r}, cys[4] = {r, r, s.h - r, s.h - r};
     for (int k = 0; k < 4; k++) { float d = sqrtf((xs[k] + .5f - cxs[k]) * (xs[k] + .5f - cxs[k]) + (ys[k] + .5f - cys[k]) * (ys[k] + .5f - cys[k])); bool corner = (k % 2 == 0 ? xs[k] < r : xs[k] > s.w - r) && (k < 2 ? ys[k] < r : ys[k] > s.h - r); if (corner && d > r) s.px[(size_t)ys[k] * s.w + xs[k]] = 0; } } }
 static void textS(Surf& s, int x, int y, const char* t, float sc, uint32_t c, uint32_t sh) { text(s, x + 2, y + 2, t, sc, sh); text(s, x, y, t, sc, c); }
-static int iconOfTab(const char* n) { const char* k[] = {"COMBAT", "MOVE", "DRONE", "SPAWN", "ESP", "AIM", "SOUNDS", "ON", "SETTINGS"}; for (int i = 0; i < 9; i++) if (!strcmp(n, k[i])) return i; return 8; }
 
 static void drawBoot(Surf& s, double t) {
-  s.clear(RGBA(3, 2, 8, 255));
-  static const char* G = "!@#$%^&*()_+-={}[]|\\:\";'<>?,./~`"; int gl = (int)strlen(G);
-  for (int col = 0; col < SW / 20; col++) {
-    float sp = 60.f + (col * 37 % 90); float head = fmodf((float)t * sp + col * 53.f, SH + 300.f) - 100.f;
-    for (int k = 0; k < 14; k++) { int y = (int)(head - k * 22); if (y < -22 || y > SH) continue; unsigned hsh = (unsigned)(col * 7919 + (y / 22) * 104729 + (int)(t * 6) * (k == 0 ? 13 : 0));
-      char ch[2] = {G[hsh % gl], 0}; int a = k == 0 ? 255 : (int)(210 * (1.f - k / 14.f)); text(s, col * 20, y, ch, 1.1f, k == 0 ? RGBA(230, 255, 200, a) : (col % 2 ? RGBA(141, 255, 58, a) : RGBA(150, 90, 230, a))); }
-  }
-  glow(s, 90, 150, 620, 260, 22, C_PUR, 5); rrect(s, 90, 150, 620, 260, 22, RGBA(8, 6, 18, 236)); rrectO(s, 90, 150, 620, 260, 22, 3, lerpc(C_PUR, C_GRN, 0.5f + 0.5f * sinf((float)t * 3)));
-  float pop = fminf(1.f, (float)t / 0.7f); int ls = (int)(170 * pop); logoAt(s, 118, 180 + (170 - ls) / 2, ls);
-  const char* name = "VEAPT"; int shown = (int)fminf(5.f, fmaxf(0.f, (float)((t - 0.8) / 0.30))); float sc = 6.6f; int x0 = 316;
-  for (int i = 0; i < shown; i++) { char c[2] = {name[i], 0}; textS(s, x0 + (int)(i * FONT_CW * sc), 176, c, sc, C_GRN, RGBA(70, 30, 140)); }
-  text(s, 320, 300, "mod menu for TheNeverEndingWar", 1.2f, C_DIM);
-  int ok = 0; for (int i = 0; i < 5; i++) ok += g_stage[i] == 1; rrect(s, 130, 346, 540, 14, 7, RGBA(34, 26, 60)); if (ok) rrect(s, 130, 346, std::max(14, 540 * ok / 5), 14, 7, C_GRN);
-  for (int i = 0; i < 5; i++) { char b[80]; snprintf(b, sizeof b, "%s %s", g_stage[i] == 1 ? "[ok]" : g_stage[i] == 2 ? "[FAIL]" : "[..]", STAGE_NAME[i]); text(s, 40 + (i % 3) * 250, 440 + (i / 3) * 26, b, 1.2f, g_stage[i] == 2 ? COL_BAD : g_stage[i] == 1 ? C_GRN : C_DIM); }
+  s.clear(TH.bg | 0xFF000000);
+  glow(s, 150, 180, 500, 200, 22, TH.accent, 4); rrect(s, 150, 180, 500, 200, 22, TH.bg | 0xFF000000); rrectO(s, 150, 180, 500, 200, 22, 3, TH.accent);
+  const char* name = "VEAPT"; int shown = (int)fminf(5.f, fmaxf(0.f, (float)(t / 0.25))); float sc = 6.6f;
+  int tw = textW(name, sc); int x0 = (SW - tw) / 2;
+  for (int i = 0; i < shown; i++) { char c[2] = {name[i], 0}; textS(s, x0 + (int)(i * FONT_CW * sc), 200, c, sc, TH.accent, RGBA(0,0,0,180)); }
+  text(s, (SW - textW("mod menu", 1.4f)) / 2, 290, "mod menu", 1.4f, TH.dim);
+  int ok = 0; for (int i = 0; i < 5; i++) ok += g_stage[i] == 1; rrect(s, 180, 340, 440, 12, 6, TH.row); if (ok) rrect(s, 180, 340, std::max(12, 440 * ok / 5), 12, 6, TH.accent);
+  for (int i = 0; i < 5; i++) { char b[80]; snprintf(b, sizeof b, "%s %s", g_stage[i] == 1 ? "[ok]" : g_stage[i] == 2 ? "[FAIL]" : "[..]", STAGE_NAME[i]); text(s, 40 + (i % 3) * 250, 400 + (i / 3) * 26, b, 1.2f, g_stage[i] == 2 ? COL_BAD : g_stage[i] == 1 ? TH.accent : TH.dim); }
 }
 static Surf g_base;
 static void drawMenuBase(Surf& s) {
-  vgrad(s, 0, 0, SW, SH, C_BG1, C_BG0); for (int y = 0; y < SH; y += 4) for (int x = 0; x < SW; x++) blend(s, x, y, RGBA(255, 255, 255, 5));
-  vgrad(s, 0, 0, SW, 84, RGBA(86, 44, 156), RGBA(24, 12, 48)); rect(s, 0, 82, SW, 2, lerpc(C_PUR, C_GRN, 0.6f));
-  logoAt(s, 12, 8, 68); textS(s, 96, 6, "VEAPT", 3.6f, C_GRN, RGBA(60, 20, 120)); text(s, 100, 62, "TheNeverEndingWar", 1.0f, C_DIM);
-  auto on = currentOn(); char pb[24]; snprintf(pb, sizeof pb, "%d ON", (int)on.size()); rrect(s, 540, 22, 160, 40, 20, RGBA(0, 0, 0, 120)); rrectO(s, 540, 22, 160, 40, 20, 2, on.empty() ? C_DIM : C_GRN); text(s, 540 + (160 - textW(pb, 1.5f)) / 2, 30, pb, 1.5f, on.empty() ? C_DIM : C_GRN);
-  rrect(s, 724, 14, 60, 46, 14, g_hover == 900 ? COL_BAD : C_CARD); text(s, 744, 20, "X", 2.0f, COL_TXT);
-  for (int i = 0; i < (int)g_tabs.size(); i++) {
-    int y = TAB_Y + i * (TAB_H + TAB_G); bool sel = i == g_tab, hv = g_hover == 800 + i;
-    if (sel) { glow(s, TAB_X, y, TAB_W, TAB_H, 12, C_GRN, 3); rrect(s, TAB_X, y, TAB_W, TAB_H, 12, C_CARDH); rrect(s, TAB_X, y + 8, 5, TAB_H - 16, 2, C_GRN); } else rrect(s, TAB_X, y, TAB_W, TAB_H, 12, hv ? RGBA(44, 30, 80) : C_CARD);
-    icon(s, iconOfTab(g_tabs[i].name), TAB_X + 26.f, y + TAB_H / 2.f, sel ? C_GRN : (hv ? COL_TXT : C_DIM)); text(s, TAB_X + 48, y + 11, g_tabs[i].name, 1.25f, sel ? COL_TXT : C_DIM);
-  }
+  s.clear(TH.bg | 0xFF000000);
+  // title bar
+  rrect(s, 0, 0, SW, 60, 0, TH.bar); rect(s, 0, 58, SW, 2, TH.accent);
+  textS(s, (SW - textW("VEAPT menu", 2.8f)) / 2, 10, "VEAPT menu", 2.8f, TH.accent, RGBA(0,0,0,180));
+  // close button
+  rrect(s, SW - 60, 8, 44, 44, 12, g_hover == 900 ? COL_BAD : TH.row); text(s, SW - 46, 16, "X", 1.8f, TH.txt);
+  // tab bar: < TAB_NAME (page) >
+  rrect(s, 0, 64, SW, 50, 0, TH.row);
+  rrect(s, 16, 72, 44, 34, 10, g_hover == 801 ? TH.rowHi : TH.bar); text(s, 30, 78, "<", 1.6f, TH.accent);
+  rrect(s, SW - 60, 72, 44, 34, 10, g_hover == 802 ? TH.rowHi : TH.bar); text(s, SW - 46, 78, ">", 1.6f, TH.accent);
   Tab& tb = g_tabs[g_tab];
+  int totalItems = (int)tb.items.size(); int totalPages = std::max(1, (totalItems + ITEMS_PER_PAGE - 1) / ITEMS_PER_PAGE);
+  if (g_page >= totalPages) g_page = 0;
+  char tabLabel[64]; if (totalPages > 1) snprintf(tabLabel, sizeof tabLabel, "%s  %d/%d", tb.name, g_page + 1, totalPages); else snprintf(tabLabel, sizeof tabLabel, "%s", tb.name);
+  int tlw = textW(tabLabel, 1.8f); text(s, (SW - tlw) / 2, 76, tabLabel, 1.8f, TH.txt);
+  // items
+  auto on = currentOn();
   if (!strcmp(tb.name, "ON")) {
-    char hdr[64]; snprintf(hdr, sizeof hdr, "MODS THAT ARE ON  (%d)", (int)on.size()); textS(s, ROW_X, ROW_Y - 2, hdr, 1.6f, C_GRN, RGBA(40, 16, 80));
-    if (on.empty()) text(s, ROW_X, ROW_Y + 50, "nothing is on - open a tab and flip a switch", 1.3f, C_DIM);
-    for (int k = 0; k < (int)on.size() && k < 8; k++) { int col = k / 4, row = k % 4; int x = ROW_X + col * 296, y = ROW_Y + 40 + row * 72; bool hv = g_hover == 700 + on[k];
-      rrect(s, x, y, 284, 62, 14, hv ? C_CARDH : C_CARD); rrect(s, x, y + 10, 5, 42, 2, MODS[on[k]].failed ? COL_BAD : C_GRN);
-      text(s, x + 18, y + 8, MODS[on[k]].name, 1.4f, COL_TXT); text(s, x + 18, y + 36, MODS[on[k]].failed ? "FAILED - not active" : "ON  -  poke to turn off", 1.0f, MODS[on[k]].failed ? COL_BAD : C_GRN); }
+    if (on.empty()) text(s, ROW_X + 20, ROW_Y0 + 30, "No mods are on", 1.4f, TH.dim);
+    for (int k = 0; k < (int)on.size() && k < ITEMS_PER_PAGE; k++) {
+      int y = ROW_Y0 + k * (ROW_H + ROW_G); bool hv = g_hover == 700 + on[k];
+      rrect(s, ROW_X, y, ROW_W, ROW_H, 12, hv ? TH.rowHi : TH.row);
+      text(s, ROW_X + 16, y + 10, MODS[on[k]].name, 1.3f, TH.txt);
+      text(s, ROW_X + 16, y + 32, MODS[on[k]].failed ? "FAILED" : "ON - poke to off", 0.9f, MODS[on[k]].failed ? COL_BAD : TH.accent);
+    }
   } else {
-    for (int i = 0; i < (int)tb.items.size() && i < 9; i++) {
-      Item& it = tb.items[i]; int y = ROW_Y + i * (ROW_H + ROW_G); bool hv = g_hover == i; if (hv) glow(s, ROW_X, y, ROW_W, ROW_H, 14, C_PUR, 3); rrect(s, ROW_X, y, ROW_W, ROW_H, 14, hv ? C_CARDH : C_CARD);
-      text(s, ROW_X + 20, y + 4, it.label, 1.2f, COL_TXT); { std::string d = it.desc; if (d.size() > 40) d.resize(40); text(s, ROW_X + 20, y + 26, d.c_str(), 0.9f, C_DIM); }
+    int start = g_page * ITEMS_PER_PAGE; int end = std::min(start + ITEMS_PER_PAGE, totalItems);
+    for (int i = start; i < end; i++) {
+      Item& it = tb.items[i]; int row = i - start; int y = ROW_Y0 + row * (ROW_H + ROW_G); bool hv = g_hover == i;
+      rrect(s, ROW_X, y, ROW_W, ROW_H, 12, hv ? TH.rowHi : TH.row);
+      text(s, ROW_X + 16, y + 8, it.label, 1.3f, TH.txt);
+      text(s, ROW_X + 16, y + 30, it.desc, 0.9f, TH.dim);
       int rx = ROW_X + ROW_W - 100;
-      if (it.kind == K_TOGGLE) { bool onv = *MODS[it.id].on; if (MODS[it.id].failed) { rrect(s, rx - 20, y + 8, 116, 30, 15, RGBA(120, 30, 30)); text(s, rx - 4, y + 13, "FAILED", 1.1f, COL_TXT); } else switchW(s, rx, y + 8, onv); }
-      else if (it.kind == K_CYCLE) { char b[32] = ""; const char* r = cycText(it.id, b, sizeof b); int tw2 = textW(r, 1.2f); rrect(s, ROW_X + ROW_W - tw2 - 66, y + 8, tw2 + 48, 32, 16, RGBA(70, 40, 130)); text(s, ROW_X + ROW_W - tw2 - 66 + 8, y + 14, "<", 1.2f, C_GRN); text(s, ROW_X + ROW_W - tw2 - 66 + 24, y + 14, r, 1.2f, COL_TXT); text(s, ROW_X + ROW_W - 34, y + 14, ">", 1.2f, C_GRN); }
-      else { rrect(s, rx - 12, y + 8, 104, 32, 16, C_GRN); text(s, rx + 12, y + 13, "RUN", 1.3f, RGBA(10, 8, 20)); }
+      if (it.kind == K_TOGGLE) { bool onv = *MODS[it.id].on; if (MODS[it.id].failed) { rrect(s, rx - 20, y + 10, 110, 32, 16, RGBA(120,30,30)); text(s, rx, y + 16, "FAIL", 1.1f, TH.txt); }
+        else { rrect(s, rx - 10, y + 10, 100, 32, 16, onv ? RGBA(30,80,40) : TH.bar); rrectO(s, rx - 10, y + 10, 100, 32, 16, 2, onv ? TH.onCol : TH.dim); text(s, rx + 10, y + 16, onv ? "ON" : "OFF", 1.2f, onv ? TH.onCol : TH.dim); } }
+      else if (it.kind == K_CYCLE) { char b[32] = ""; const char* r = cycText(it.id, b, sizeof b); int tw2 = textW(r, 1.2f);
+        rrect(s, ROW_X + ROW_W - tw2 - 60, y + 10, tw2 + 44, 32, 16, TH.bar); text(s, ROW_X + ROW_W - tw2 - 50, y + 16, "<", 1.1f, TH.accent); text(s, ROW_X + ROW_W - tw2 - 30, y + 16, r, 1.2f, TH.txt); text(s, ROW_X + ROW_W - 24, y + 16, ">", 1.1f, TH.accent); }
+      else { rrect(s, rx - 12, y + 10, 104, 32, 16, TH.accent); text(s, rx + 12, y + 16, "RUN", 1.3f, TH.bg | 0xFF000000); }
     }
   }
-  rrect(s, 16, 504, 768, 44, 12, RGBA(0, 0, 0, 120)); text(s, 30, 516, g_desc.c_str(), 1.15f, C_DIM); text(s, 560, 516, "X + trigger: close", 0.95f, RGBA(110, 100, 150));
-  cornersOff(s, 18);
+  // status bar
+  rrect(s, 0, SH - 44, SW, 44, 0, RGBA(0,0,0,140)); text(s, 16, SH - 34, g_desc.c_str(), 1.1f, TH.dim);
+  auto onc = currentOn(); char onb[16]; snprintf(onb, sizeof onb, "%d ON", (int)onc.size()); text(s, SW - textW(onb, 1.1f) - 16, SH - 34, onb, 1.1f, TH.accent);
+  cornersOff(s, 14);
 }
-static void drawOverlay(Surf& s, double t) {  // cheap per-frame animation on top of the cached base
-  float p = 0.5f + 0.5f * sinf((float)t * 2.4f); rrectO(s, 0, 0, SW, SH, 18, 3, lerpc(C_PUR, C_GRN, p));
-  int x = (int)fmodf((float)t * 260.f, SW + 240.f) - 120; for (int j = 0; j < 82; j++) for (int i = 0; i < 70; i++) { int px = x + i + (82 - j) / 3; if (px >= 0 && px < SW) blend(s, px, j, RGBA(255, 255, 255, (int)(26 * (1.f - fabsf(i - 35.f) / 35.f)))); }
-  disc(s, 706, 40, 0, 5 + 2 * p, C_GRN); cornersOff(s, 18);
+static void drawOverlay(Surf& s, double t) {
+  float p = 0.5f + 0.5f * sinf((float)t * 2.4f); rrectO(s, 0, 0, SW, SH, 14, 2, lerpc(TH.accent, TH.border, p));
+  cornersOff(s, 14);
 }
 
 // panel pose: world-locked in front of the head at open time
@@ -848,17 +869,20 @@ static bool fingerTip(bool left, V3& out) {
   Obj r = localRig(); if (!r || !g_rigTip) return false; V3 t{0, 0, 0}; void* a[2] = {&left, &t}; Obj res = call(g_rigTip, r, a);
   if (!res || !unboxed<bool>(res)) return false; out = t; return true;
 }
-static int hitTest(float px, float py) {  // returns hover id: <100 item, 700+ mod, 800+ tab, 900 close
-  if (px >= 724 && px <= 784 && py >= 12 && py <= 58) return 900;
-  for (int i = 0; i < (int)g_tabs.size(); i++) { int y = TAB_Y + i * (TAB_H + TAB_G); if (px >= TAB_X && px <= TAB_X + TAB_W && py >= y && py <= y + TAB_H) return 800 + i; }
+static int hitTest(float px, float py) {  // returns hover id: <100 item, 700+ mod, 801 prev tab, 802 next tab, 900 close
+  if (px >= SW - 60 && px <= SW - 16 && py >= 8 && py <= 52) return 900;
+  if (px >= 16 && px <= 60 && py >= 72 && py <= 106) return 801;
+  if (px >= SW - 60 && px <= SW - 16 && py >= 72 && py <= 106) return 802;
   Tab& tb = g_tabs[g_tab];
-  if (!strcmp(tb.name, "ON")) { auto on = currentOn(); for (int k = 0; k < (int)on.size() && k < 8; k++) { int col = k / 4, row = k % 4; int x = ROW_X + col * 296, y = ROW_Y + 44 + row * 70; if (px >= x && px <= x + 284 && py >= y && py <= y + 60) return 700 + on[k]; } return -1; }
-  for (int i = 0; i < (int)tb.items.size() && i < 9; i++) { int y = ROW_Y + i * (ROW_H + ROW_G); if (px >= ROW_X && px <= ROW_X + ROW_W && py >= y && py <= y + ROW_H) return i; }
+  if (!strcmp(tb.name, "ON")) { auto on = currentOn(); for (int k = 0; k < (int)on.size() && k < ITEMS_PER_PAGE; k++) { int y = ROW_Y0 + k * (ROW_H + ROW_G); if (px >= ROW_X && px <= ROW_X + ROW_W && py >= y && py <= y + ROW_H) return 700 + on[k]; } return -1; }
+  int start = g_page * ITEMS_PER_PAGE; int end = std::min(start + ITEMS_PER_PAGE, (int)tb.items.size());
+  for (int i = start; i < end; i++) { int y = ROW_Y0 + (i - start) * (ROW_H + ROW_G); if (px >= ROW_X && px <= ROW_X + ROW_W && py >= y && py <= y + ROW_H) return i; }
   return -1;
 }
 static void clickId(int id) {
   if (id == 900) { closeMenu(); return; }
-  if (id >= 800) { g_tab = id - 800; g_desc = g_tabs[g_tab].name; if (!strcmp(g_tabs[g_tab].name, "SOUNDS")) { soundsScan(); soundsRebuild(); } g_dirty = true; return; }
+  if (id == 801) { g_tab = (g_tab - 1 + (int)g_tabs.size()) % (int)g_tabs.size(); g_page = 0; g_desc = g_tabs[g_tab].name; if (!strcmp(g_tabs[g_tab].name, "SOUNDS")) { soundsScan(); soundsRebuild(); } g_dirty = true; return; }
+  if (id == 802) { g_tab = (g_tab + 1) % (int)g_tabs.size(); g_page = 0; g_desc = g_tabs[g_tab].name; if (!strcmp(g_tabs[g_tab].name, "SOUNDS")) { soundsScan(); soundsRebuild(); } g_dirty = true; return; }
   if (id >= 700) { *MODS[id - 700].on = false; applyAll(); g_dirty = true; return; }
   if (id < 0) return; Item& it = g_tabs[g_tab].items[id]; g_desc = it.desc;
   if (it.kind == K_TOGGLE) { *MODS[it.id].on = !*MODS[it.id].on; applyAll(); } else if (it.kind == K_CYCLE) cycle(it.id); else doAction(it.id);
@@ -882,7 +906,7 @@ static void updatePoke(Obj camT) {
       goActive(off.go, false); goActive(on.go, true); setPos(on.tr, tip); setRot(on.tr, cr); float sc = down ? 0.022f : 0.032f; setScale(on.tr, V3{sc, sc, 1});
     } else if (g_ringQ[h].go) { goActive(g_ringQ[h].go, false); goActive(g_ringHotQ[h].go, false); }
   }
-  if (newHover != g_hover) { g_hover = newHover; g_dirty = true; if (newHover >= 0 && newHover < 100) g_desc = g_tabs[g_tab].items[newHover].desc; else if (newHover >= 700 && newHover < 800) g_desc = MODS[newHover - 700].desc; }
+  if (newHover != g_hover) { g_hover = newHover; g_dirty = true; if (newHover >= 0 && newHover < (int)g_tabs[g_tab].items.size()) g_desc = g_tabs[g_tab].items[newHover].desc; else if (newHover >= 700 && newHover < 800) g_desc = MODS[newHover - 700].desc; }
 }
 
 // ------------------------------------------------------------------ gameplay mods per frame
